@@ -7,11 +7,12 @@
  */
 
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_POLICY,
@@ -65,6 +66,125 @@ import {
 } from "../../scripts/tag-manager.mjs";
 
 describe("Governance Core Integration Tests", () => {
+  describe("Multi-stack CLI verdict", () => {
+    test("records a missing required PHP runner alongside a passing Node runner", () => {
+      const projectRoot = mkdtempSync(join(tmpdir(), "gov-missing-runner-"));
+      const cliPath = fileURLToPath(new URL("../../bin/governance.mjs", import.meta.url));
+      try {
+        writeFileSync(join(projectRoot, "composer.json"), "{}");
+        writeFileSync(
+          join(projectRoot, "package.json"),
+          JSON.stringify({ scripts: { test: "node --version" } }),
+        );
+        const result = spawnSync(process.execPath, [cliPath, "check", "--profile=standard"], {
+          cwd: projectRoot,
+          stdio: "inherit",
+        });
+        const verdict = loadLatestVerdict(projectRoot);
+        const gate = verdict.gates.find(({ key }) => key === "test_suite");
+        assert.equal(gate.status, GateStatus.FAILED, gate.message);
+        assert.deepEqual(
+          gate.components.map(({ type, status, blocking }) => [type, status, blocking]),
+          [
+            ["php", GateStatus.NOT_CONFIGURED, true],
+            ["node", GateStatus.PASSED, false],
+          ],
+        );
+        assert.equal(verdict.verdict, "REJECTED");
+        assert.equal(result.status, 1);
+      } finally {
+        rmSync(projectRoot, { recursive: true, force: true });
+      }
+    });
+
+    test("keeps missing warnings separate from messages and preserves report rows", () => {
+      const projectRoot = mkdtempSync(join(tmpdir(), "gov-verdict-audit-"));
+      try {
+        const policy = { profile: "standard", fail_on_warning: true };
+        const gate = {
+          key: "formatting",
+          name: "Formatting",
+          required: false,
+          passed: true,
+          blocking: false,
+          status: GateStatus.SKIPPED,
+          message: "[INFO] skipped [WARN] in filename\nsecond | detail",
+        };
+        const first = generateVerdict(
+          { gateResults: [gate], policy, stacks: [], startTime: Date.now() },
+          projectRoot,
+        );
+        assert.equal(first.verdict, "APPROVED");
+        const report = readFileSync(join(projectRoot, ".governance/evidence/report.md"), "utf8");
+        assert.ok(report.includes("filename<br>second \\| detail"));
+        gate.message = "[WARN] Missing formatter";
+        const second = generateVerdict(
+          { gateResults: [gate], policy, stacks: [], startTime: Date.now() },
+          projectRoot,
+        );
+        assert.equal(second.verdict, "REJECTED");
+      } finally {
+        rmSync(projectRoot, { recursive: true, force: true });
+      }
+    });
+
+    for (const failingStack of ["PHP Package", "Node.js / TypeScript"]) {
+      test(
+        `rejects a required test failure in ${failingStack}`,
+        { skip: process.platform === "win32" && "Fixture uses POSIX executable wrappers" },
+        () => {
+          const projectRoot = mkdtempSync(join(tmpdir(), "gov-multi-stack-"));
+          const cliPath = fileURLToPath(new URL("../../bin/governance.mjs", import.meta.url));
+          const phpunitPath = join(projectRoot, "vendor", "bin", "phpunit");
+          const phpExit = failingStack === "PHP Package" ? 1 : 0;
+          const nodeExit = 1 - phpExit;
+
+          try {
+            mkdirSync(dirname(phpunitPath), { recursive: true });
+            writeFileSync(phpunitPath, `#!/bin/sh\nexit ${phpExit}\n`, {
+              mode: 0o755,
+            });
+            for (const tool of ["pint", "phpstan"]) {
+              writeFileSync(join(dirname(phpunitPath), tool), "#!/bin/sh\nexit 1\n", {
+                mode: 0o755,
+              });
+            }
+            writeFileSync(join(projectRoot, "composer.json"), "{}");
+            writeFileSync(
+              join(projectRoot, "package.json"),
+              JSON.stringify({
+                scripts: { test: `node -e "process.exit(${nodeExit})"`, format: "node -v", lint: "node -v" },
+              }),
+            );
+
+            const result = spawnSync(process.execPath, [cliPath, "check", "--profile=standard"], {
+              cwd: projectRoot,
+              encoding: "utf8",
+            });
+            assert.equal(result.status, 1, result.stderr);
+
+            const verdict = loadLatestVerdict(projectRoot);
+            assert.equal(verdict.verdict, "REJECTED");
+            const testGate = verdict.gates.find((gate) => gate.key === "test_suite");
+            assert.equal(testGate.status, GateStatus.FAILED);
+            assert.equal(testGate.blocking, true);
+            assert.match(testGate.message, /Test Suite \(PHP Package\)/);
+            assert.match(testGate.message, /Test Suite \(Node\.js \/ TypeScript\)/);
+            for (const key of ["formatting", "static_analysis"]) {
+              const gate = verdict.gates.find((entry) => entry.key === key);
+              assert.equal(gate.status, GateStatus.REQUIRES_REVIEW);
+              assert.equal(gate.blocking, false);
+              assert.match(gate.message, /\(PHP Package\) failed/);
+              assert.match(gate.message, /\(Node\.js \/ TypeScript\) passed/);
+            }
+          } finally {
+            rmSync(projectRoot, { recursive: true, force: true });
+          }
+        },
+      );
+    }
+  });
+
   describe("Policy Engine", () => {
     test("evaluates passed gate as non-blocking passed", () => {
       const res = evaluateGate("test_gate", { status: GateStatus.PASSED, message: "OK" });
