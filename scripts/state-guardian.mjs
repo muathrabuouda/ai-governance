@@ -11,6 +11,7 @@ import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 
 /**
  * Returns path to .governance state directory in target project.
@@ -578,7 +579,8 @@ export function verifyAuditChain(state, projectRoot = process.cwd(), options = {
  * @returns {Record<string, string>} Mapping of story number to full criteria block text
  */
 export function extractCriteriaBlocks(projectRoot = process.cwd()) {
-  const specPath = resolve(projectRoot, "docs/foundation/02-spec.md");
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const specPath = resolve(projectRoot, `${docsRel}/foundation/02-spec.md`);
   if (!existsSync(specPath)) return {};
 
   const content = readFileSync(specPath, "utf8");
@@ -1165,8 +1167,9 @@ export function deprecateStory(
     supersededBy: options.supersededBy || null,
   };
 
-  // Synchronize docs/foundation/02-spec.md to mark story header as DEPRECATED if file exists
-  const specPath = resolve(projectRoot, "docs/foundation/02-spec.md");
+  // Synchronize 02-spec.md to mark story header as DEPRECATED if file exists
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const specPath = resolve(projectRoot, `${docsRel}/foundation/02-spec.md`);
   if (existsSync(specPath)) {
     try {
       let specContent = readFileSync(specPath, "utf8");
@@ -1327,8 +1330,9 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
  * @returns {{ ok: boolean, violations: string[], waived: string[] }}
  */
 export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
-  const progressPath = resolve(projectRoot, "docs/lifecycle/progress.md");
-  const threatDir = resolve(projectRoot, "docs/lifecycle/threat-model");
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const progressPath = resolve(projectRoot, `${docsRel}/lifecycle/progress.md`);
+  const threatDir = resolve(projectRoot, `${docsRel}/lifecycle/threat-model`);
   const violations = [];
   const waived = [];
 

@@ -28,12 +28,38 @@ export function slugify(text) {
 }
 
 /**
- * Resolves target docs directory (defaults to cwd/docs).
- * @param {string} [customDir]
+ * Reads the configured governance docs relative directory from `.governance/policy.json`.
+ * Defaults to `"docs"` when not explicitly configured.
+ *
+ * @param {string} [projectRoot=process.cwd()]
  * @returns {string}
  */
-export function getDocsDir(customDir) {
-  return customDir ? resolve(customDir) : resolve(process.cwd(), "docs");
+export function getGovernanceDocsRelDir(projectRoot = process.cwd()) {
+  const policyPath = resolve(projectRoot, ".governance", "policy.json");
+  if (existsSync(policyPath)) {
+    try {
+      const policy = JSON.parse(readFileSync(policyPath, "utf8"));
+      if (typeof policy.docs_dir === "string" && policy.docs_dir.trim() !== "") {
+        return policy.docs_dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      }
+    } catch {
+      // Fallback to default docs directory when policy JSON cannot be parsed.
+    }
+  }
+  return "docs";
+}
+
+/**
+ * Resolves target docs directory (uses `.governance/policy.json` `docs_dir` or defaults to `cwd/docs`).
+ * @param {string} [customDir]
+ * @param {string} [projectRoot=process.cwd()]
+ * @returns {string}
+ */
+export function getDocsDir(customDir, projectRoot = process.cwd()) {
+  if (customDir) {
+    return resolve(customDir);
+  }
+  return resolve(projectRoot, getGovernanceDocsRelDir(projectRoot));
 }
 
 /**
@@ -307,7 +333,9 @@ export function listAdrs(targetDocsDir = getDocsDir()) {
  * @param {string} [targetDocsDir]
  */
 export function getStatus(targetDocsDir = getDocsDir()) {
-  const projectRoot = resolve(targetDocsDir, "..");
+  const projectRoot = existsSync(resolve(process.cwd(), ".governance"))
+    ? process.cwd()
+    : resolve(targetDocsDir, "..");
   console.log(`\n================================================================`);
   console.log(`   GOVERNANCE STATUS REPORT`);
   console.log(`   Target Workspace: ${projectRoot}`);

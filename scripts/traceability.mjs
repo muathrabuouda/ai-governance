@@ -10,6 +10,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { extractCriteriaBlocks, loadGovernanceState } from "./state-guardian.mjs";
+import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
 
 /**
@@ -221,7 +222,8 @@ export function parseStoryCriteriaIds(criteriaTableText) {
 export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {}) {
   const blocks = extractCriteriaBlocks(projectRoot);
   const state = loadGovernanceState(projectRoot);
-  const threatDir = resolve(projectRoot, "docs/lifecycle/threat-model");
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const threatDir = resolve(projectRoot, `${docsRel}/lifecycle/threat-model`);
 
   const codeFiles = scanFiles(projectRoot);
   const matrix = {};
@@ -442,7 +444,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
       deprecationReason: isDeprecated ? state.deprecatedStories[storyNum].reason : null,
       supersededBy: isDeprecated ? state.deprecatedStories[storyNum].supersededBy : null,
       hasThreatModel,
-      threatModelPath: hasThreatModel ? `docs/lifecycle/threat-model/story-${storyNum}.md` : null,
+      threatModelPath: hasThreatModel ? `${docsRel}/lifecycle/threat-model/story-${storyNum}.md` : null,
       implementations,
       tests,
       criteriaHash: state.storyHashes[storyNum] || null,

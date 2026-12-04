@@ -17,8 +17,8 @@ Golden Reference Application: [golden-project/](golden-project/README.md) (isola
 5. **Hexagonal Boundary Law:** Domain logic must never import framework routers, raw databases, or external network clients. All external interactions must pass through explicit Port interfaces.
 6. **Design System & Semantic Palette (70-20-10):**
    - 70% Neutral Canvas/Surfaces (`--color-canvas`, `--color-surface`).
-   - 25% Content/Typography (`--color-ink`, `--color-graphite`).
-   - 5% Accent/Interactive Focus (`--color-accent`).
+   - 25% Content/Typog@`--color-ink`, `--color-graphite`)@
+   - 5% Accent/Interac@cus (`--color-accent`).
    - **Invariant:** The Accent color is an interactive trigger, NEVER a full canvas background.
 7. **No Deletion of Existing Tests:** Agent hooks in `.agents/hooks/` actively protect test suites. A failing test must be resolved by fixing the code, not by deleting or weakening the test.
 8. **Dependencies Pinned & Approved:** An agent must never install an unapproved package. Every dependency must be pinned to an exact version in `docs/standards/dependencies.md`.

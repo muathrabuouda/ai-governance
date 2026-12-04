@@ -2,6 +2,7 @@
 // Usage: node scripts/check-deps.mjs [targetDir]   (exit 1 on any problem)
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 
 const targetDir = process.argv[2] ?? process.cwd();
 const pkgPath = resolve(targetDir, "package.json");
@@ -15,8 +16,9 @@ const ALLOWED_LICENSES = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 const deps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-const standardDepsPath = resolve(targetDir, "docs/standards/dependencies.md");
-const legacyDepsPath = resolve(targetDir, "docs/dependencies.md");
+const docsRel = getGovernanceDocsRelDir(targetDir);
+const standardDepsPath = resolve(targetDir, `${docsRel}/standards/dependencies.md`);
+const legacyDepsPath = resolve(targetDir, `${docsRel}/dependencies.md`);
 const depsPath = existsSync(standardDepsPath) ? standardDepsPath : legacyDepsPath;
 
 if (!existsSync(depsPath)) {
