@@ -65,6 +65,7 @@ import {
   computeNextTag,
   auditRepositoryTags,
 } from "../../scripts/tag-manager.mjs";
+import { scanSecretsInDirectory } from "../../scripts/scan-secrets.mjs";
 
 describe("Governance Core Integration Tests", () => {
   describe("Policy Engine", () => {
@@ -1580,6 +1581,48 @@ test("Story 1 [AC-1.2] invalid actor denied", () => {});
         assert.equal(lastBlock.action, "DEPRECATE_STORY");
         assert.equal(lastBlock.details.specHash, hashText(JSON.stringify(loadedState.storyHashes)));
         assert.equal(verifyCriteriaIntegrity(tempDir).ok, true);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("scanSecretsInDirectory detects Stripe keys, fine-grained GitHub tokens, Google keys, and .env files", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-secrets-scan-"));
+      try {
+        // Dynamically build synthetic tokens so no literal credential patterns exist in test source
+        const stripeLive = ["sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        const stripeRestricted = ["rk", "live", "51AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        const stripeWebhook = ["whsec", "1234567890abcdef1234567890abcdef"].join("_");
+        const ghFineGrained = ["github", "pat", "11ABCDEF0123456789abcdef_0123456789"].join("_");
+        const googleKey = "AIza" + "SyDaBcDeFgHiJkLmNoPqRsTuVwXyZ012345";
+
+        writeFileSync(
+          join(tempDir, "config.js"),
+          [
+            `export const a = "${stripeLive}";`,
+            `export const b = "${stripeRestricted}";`,
+            `export const c = "${stripeWebhook}";`,
+            `export const d = "${ghFineGrained}";`,
+            `export const e = "${googleKey}";`,
+          ].join("\n"),
+          "utf8",
+        );
+
+        // Include both a committed .env (must be flagged) and .env.example (must be allowed)
+        writeFileSync(join(tempDir, ".env"), "APP_ENV=local\n", "utf8");
+        writeFileSync(join(tempDir, ".env.example"), "APP_ENV=example\n", "utf8");
+
+        const findings = scanSecretsInDirectory(tempDir);
+        assert.ok(findings.some((f) => /Stripe secret key/i.test(f)));
+        assert.ok(findings.some((f) => /Stripe restricted key/i.test(f)));
+        assert.ok(findings.some((f) => /Stripe webhook secret/i.test(f)));
+        assert.ok(findings.some((f) => /GitHub fine-grained token/i.test(f)));
+        assert.ok(findings.some((f) => /Google API key/i.test(f)));
+        assert.ok(findings.some((f) => /\.env file must not be committed/i.test(f)));
+        assert.equal(
+          findings.some((f) => /\.env\.example/i.test(f)),
+          false,
+        );
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
