@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.04](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.04) - 2026-12-13
+
+### Fixed
+
+- Bound `state.storyHashes` and `state.deprecatedStories` in `verifyCriteriaIntegrity()` to the latest sealed `specHash` and `DEPRECATE_STORY` records in `auditLog`, closing the `state.json` hash-rewrite bypass.
+- Recorded updated `specHash` in `DEPRECATE_STORY` audit blocks inside `deprecateStory()`.
+- Removed duplicated attestation block in `generateVerdict()` inside `scripts/verdict-engine.mjs`.
+
 ## [v1.02.02](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.02) - 2026-11-29
 
 ### Added
