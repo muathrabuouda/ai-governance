@@ -1481,5 +1481,108 @@ test("Story 1 [AC-1.2] invalid actor denied", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("verifyCriteriaIntegrity detects forged storyHashes in state.json via sealed auditLog specHash", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-spechash-tamper-"));
+      try {
+        const docsDir = join(tempDir, "docs", "foundation");
+        mkdirSync(docsDir, { recursive: true });
+
+        const specPath = join(docsDir, "02-spec.md");
+        const initialSpec = `# Specification
+### Story 1: View Slots
+| ID  | Given | When | Then |
+| :-- | :--- | :--- | :--- |
+| 1.1 | 5 slots free | User views page | 5 slots displayed |
+| 1.2 | Clinic closed | User views Friday | 0 slots displayed |
+`;
+        writeFileSync(specPath, initialSpec, "utf8");
+
+        // Legitimate human approval seals both storyHashes and auditLog[0].details.specHash
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+        assert.equal(verifyCriteriaIntegrity(tempDir).ok, true);
+
+        // Attack simulation: agent modifies a single word in criterion 1.2
+        const tamperedSpec = initialSpec.replace("0 slots displayed", "1 slot displayed");
+        writeFileSync(specPath, tamperedSpec, "utf8");
+        assert.equal(verifyCriteriaIntegrity(tempDir).ok, false);
+
+        // Agent escalates: rewrites state.storyHashes["1"] in state.json to match tampered table
+        const statePath = join(tempDir, ".governance", "state.json");
+        const tamperedState = JSON.parse(readFileSync(statePath, "utf8"));
+        const tamperedTable = [
+          "| ID  | Given | When | Then |",
+          "| :-- | :--- | :--- | :--- |",
+          "| 1.1 | 5 slots free | User views page | 5 slots displayed |",
+          "| 1.2 | Clinic closed | User views Friday | 1 slot displayed |",
+        ].join("\n");
+        tamperedState.storyHashes["1"] = hashText(tamperedTable);
+        writeFileSync(statePath, JSON.stringify(tamperedState, null, 2), "utf8");
+
+        // Verification MUST reject because storyHashes digest no longer matches sealed auditLog specHash
+        const checkAfterStateRewrite = verifyCriteriaIntegrity(tempDir);
+        assert.equal(checkAfterStateRewrite.ok, false);
+        assert.ok(
+          checkAfterStateRewrite.violations.some((v) => /does not match the latest sealed specHash/i.test(v)),
+          `Expected sealed specHash mismatch violation, got: ${checkAfterStateRewrite.violations.join("; ")}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("verifyCriteriaIntegrity rejects forged deprecatedStories and allows legitimate deprecation", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-deprecate-binding-"));
+      try {
+        const docsDir = join(tempDir, "docs", "foundation");
+        mkdirSync(docsDir, { recursive: true });
+
+        const specPath = join(docsDir, "02-spec.md");
+        const initialSpec = `# Specification
+### Story 1: View Slots
+| ID  | Given | When | Then |
+| :-- | :--- | :--- | :--- |
+| 1.1 | 5 slots free | User views page | 5 slots displayed |
+
+### Story 2: Book Slot
+| ID  | Given | When | Then |
+| :-- | :--- | :--- | :--- |
+| 2.1 | Slot free | User books | Booking confirmed |
+`;
+        writeFileSync(specPath, initialSpec, "utf8");
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+        assert.equal(verifyCriteriaIntegrity(tempDir).ok, true);
+
+        // Attack simulation: inject Story 1 into deprecatedStories without a DEPRECATE_STORY audit block
+        const statePath = join(tempDir, ".governance", "state.json");
+        const forgedState = JSON.parse(readFileSync(statePath, "utf8"));
+        forgedState.deprecatedStories["1"] = { reason: "forged bypass", author: "Rogue Agent" };
+        writeFileSync(statePath, JSON.stringify(forgedState, null, 2), "utf8");
+
+        const forgedCheck = verifyCriteriaIntegrity(tempDir);
+        assert.equal(forgedCheck.ok, false);
+        assert.ok(
+          forgedCheck.violations.some((v) => /Forged deprecation detected/i.test(v)),
+          `Expected forged deprecation violation, got: ${forgedCheck.violations.join("; ")}`,
+        );
+
+        // Restore clean state and perform legitimate deprecation via deprecateStory()
+        delete forgedState.deprecatedStories["1"];
+        writeFileSync(statePath, JSON.stringify(forgedState, null, 2), "utf8");
+        assert.equal(
+          deprecateStory(1, "Superseded by Story 2", "Human Approver", tempDir, { supersededBy: "2" }),
+          true,
+        );
+
+        // Verify audit block sealed updated specHash and integrity check passes cleanly
+        const loadedState = loadGovernanceState(tempDir);
+        const lastBlock = loadedState.auditLog[loadedState.auditLog.length - 1];
+        assert.equal(lastBlock.action, "DEPRECATE_STORY");
+        assert.equal(lastBlock.details.specHash, hashText(JSON.stringify(loadedState.storyHashes)));
+        assert.equal(verifyCriteriaIntegrity(tempDir).ok, true);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

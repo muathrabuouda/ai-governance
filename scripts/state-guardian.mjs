@@ -1225,6 +1225,7 @@ export function deprecateStory(
       reason,
       supersededBy: options.supersededBy || null,
       wasActive,
+      specHash: hashText(JSON.stringify(state.storyHashes)),
     },
   };
   auditBlock.hash = calculateBlockHash(auditBlock);
@@ -1277,6 +1278,65 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
       ok: false,
       violations: chainCheck.violations,
     };
+  }
+
+  // 1b. Cryptographically bind state.storyHashes and state.deprecatedStories to sealed auditLog records.
+  // Prevents an attacker from mutating 02-spec.md and rewriting storyHashes or deprecatedStories in state.json
+  // without breaking the auditLog hash chain.
+  const auditLog = Array.isArray(state.auditLog) ? state.auditLog : [];
+  const lockedStoryKeys = Object.keys(state.storyHashes || {});
+
+  if (lockedStoryKeys.length > 0 && auditLog.length === 0) {
+    violations.push(
+      `Security Violation: .governance/state.json contains ${lockedStoryKeys.length} locked story hash(es) without any auditLog approval record. Direct tampering with state.json detected.`,
+    );
+  }
+
+  if (auditLog.length > 0) {
+    // Locate the latest audit block that sealed a specHash (APPROVE_SPEC, RE_BASELINE, or DEPRECATE_STORY)
+    let latestSpecHashIdx = -1;
+    for (let i = auditLog.length - 1; i >= 0; i--) {
+      if (auditLog[i]?.details?.specHash) {
+        latestSpecHashIdx = i;
+        break;
+      }
+    }
+
+    if (latestSpecHashIdx !== -1) {
+      // Check if any legacy DEPRECATE_STORY block without specHash occurred after latestSpecHashIdx
+      const hasLegacyUnhashedDeprecationAfter = auditLog
+        .slice(latestSpecHashIdx + 1)
+        .some((b) => b.action === "DEPRECATE_STORY" && !b.details?.specHash);
+
+      if (!hasLegacyUnhashedDeprecationAfter) {
+        const expectedSpecHash = auditLog[latestSpecHashIdx].details.specHash;
+        const currentStateSpecHash = hashText(JSON.stringify(state.storyHashes || {}));
+        if (currentStateSpecHash !== expectedSpecHash) {
+          violations.push(
+            `Security Violation: Tampering detected in .governance/state.json! Current storyHashes digest (${currentStateSpecHash.slice(0, 12)}...) does not match the latest sealed specHash (${expectedSpecHash.slice(0, 12)}...) in auditLog block ${latestSpecHashIdx}.`,
+          );
+        }
+      }
+    } else if (lockedStoryKeys.length > 0) {
+      violations.push(
+        `Security Violation: .governance/state.json contains locked storyHashes but no auditLog block seals a specHash.`,
+      );
+    }
+
+    // Verify every deprecated story entry in state.json is backed by a DEPRECATE_STORY audit block
+    const auditedDeprecations = new Set(
+      auditLog
+        .filter((b) => b.action === "DEPRECATE_STORY" && b.details?.storyNumber !== undefined)
+        .map((b) => String(b.details.storyNumber)),
+    );
+
+    for (const deprecatedStoryNum of Object.keys(state.deprecatedStories || {})) {
+      if (!auditedDeprecations.has(String(deprecatedStoryNum))) {
+        violations.push(
+          `Security Violation: Story ${deprecatedStoryNum} is marked as deprecated in .governance/state.json without a matching DEPRECATE_STORY block in auditLog. Forged deprecation detected.`,
+        );
+      }
+    }
   }
 
   // 2. Verify locked stories against current specification
