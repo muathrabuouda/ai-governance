@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.05](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.05) - 2026-12-13
+
+### Fixed
+
+- Added Stripe secret (`sk_live_`/`sk_test_`), restricted (`rk_live_`/`rk_test_`), and webhook (`whsec_`) key detection rules to `scripts/scan-secrets.mjs`.
+- Added GitHub fine-grained PAT (`github_pat_`) and Google API key (`AIza...`) detection rules to `scripts/scan-secrets.mjs`.
+- Fixed cross-platform Windows path matching for committed `.env` files in `scripts/scan-secrets.mjs`.
+
 ## [v1.02.04](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.04) - 2026-12-13
 
 ### Fixed
