@@ -324,41 +324,209 @@ _Generated automatically by AI Governance Platform — "No code without proof"_
 }
 
 /**
- * Loads latest verdict from project if exists.
- * Loads latest verdict from project if exists and enriches with real-time verification.
+ * Verifies the cryptographic content digest, semantic consistency, and detached GPG signature
+ * of .governance/evidence/verdict.json.
+ * Detects manual tampering even when no GPG signature is attached.
+ *
+ * @param {string} [projectRoot]
+ * @returns {{
+ *   valid: boolean,
+ *   tampered: boolean,
+ *   digestValid: boolean,
+ *   consistentVerdict: boolean,
+ *   computedDigest: string|null,
+ *   recordedDigest: string|null,
+ *   signaturePresent: boolean,
+ *   signatureVerified: boolean,
+ *   signerKey: string|null,
+ *   signatureError: string|null,
+ *   violations: string[],
+ *   verdict: object|null
+ * }}
+ */
+export function verifyVerdictIntegrity(projectRoot = process.cwd()) {
+  const evidenceDir = resolve(projectRoot, ".governance", "evidence");
+  const verdictPath = resolve(evidenceDir, "verdict.json");
+  const sigAscPath = resolve(evidenceDir, "verdict.json.asc");
+
+  if (!existsSync(verdictPath)) {
+    return {
+      valid: false,
+      tampered: false,
+      digestValid: false,
+      consistentVerdict: false,
+      computedDigest: null,
+      recordedDigest: null,
+      signaturePresent: existsSync(sigAscPath),
+      signatureVerified: false,
+      signerKey: null,
+      signatureError: "verdict_file_missing",
+      violations: ["Evidence file .governance/evidence/verdict.json not found."],
+      verdict: null,
+    };
+  }
+
+  let data;
+  try {
+    data = JSON.parse(readFileSync(verdictPath, "utf8"));
+  } catch (err) {
+    return {
+      valid: false,
+      tampered: true,
+      digestValid: false,
+      consistentVerdict: false,
+      computedDigest: null,
+      recordedDigest: null,
+      signaturePresent: existsSync(sigAscPath),
+      signatureVerified: false,
+      signerKey: null,
+      signatureError: "verdict_json_corrupt",
+      violations: [`verdict.json is corrupted or invalid JSON: ${err.message}`],
+      verdict: null,
+    };
+  }
+
+  const violations = [];
+
+  // 1. Recompute canonical SHA-256 content digest over the exact payload fields hashed in generateVerdict()
+  const canonicalPayload = {
+    version: data.version,
+    verdict: data.verdict,
+    summary: data.summary,
+    timestamp: data.timestamp,
+    durationMs: data.durationMs,
+    environment: data.environment,
+    attestation: data.attestation,
+    policy: data.policy,
+    stacks: data.stacks,
+    gates: data.gates,
+  };
+
+  const computedDigest = hashData(canonicalPayload);
+  const recordedDigest = data.contentDigest?.value || data.signature || null;
+  let digestValid = true;
+
+  if (!recordedDigest) {
+    digestValid = false;
+    violations.push("Missing SHA-256 content digest in verdict.json.");
+  } else if (computedDigest !== recordedDigest) {
+    digestValid = false;
+    violations.push(
+      `Content digest mismatch! verdict.json was manually modified (expected ${recordedDigest.slice(0, 12)}..., computed ${computedDigest.slice(0, 12)}...).`,
+    );
+  }
+
+  if (data.signature && data.signature !== computedDigest) {
+    digestValid = false;
+    if (!violations.some((v) => v.includes("Content digest mismatch"))) {
+      violations.push(
+        `Top-level signature digest mismatch in verdict.json (expected ${String(data.signature).slice(0, 12)}..., computed ${computedDigest.slice(0, 12)}...).`,
+      );
+    }
+  }
+
+  if (data.evidenceAttestation?.contentDigest && data.evidenceAttestation.contentDigest !== computedDigest) {
+    digestValid = false;
+    if (!violations.some((v) => v.includes("Content digest mismatch"))) {
+      violations.push("evidenceAttestation.contentDigest does not match computed SHA-256 digest.");
+    }
+  }
+
+  // 2. Semantic consistency check: verdict status must agree with recorded gate outcomes
+  let consistentVerdict = true;
+  if (Array.isArray(data.gates)) {
+    const blockingFailures = data.gates.filter((g) => !g.passed && g.blocking);
+    if (blockingFailures.length > 0 && data.verdict !== "REJECTED") {
+      consistentVerdict = false;
+      violations.push(
+        `Semantic inconsistency: verdict is "${data.verdict}" while ${blockingFailures.length} required blocking gate(s) failed.`,
+      );
+    }
+  }
+
+  // 3. Detached GPG signature verification
+  const signaturePresent = existsSync(sigAscPath);
+  const sigVerification = signaturePresent
+    ? verifyEvidenceSignature(projectRoot)
+    : { verified: false, signerName: null, signerKey: null, error: "detached_signature_missing" };
+
+  if (signaturePresent && !sigVerification.verified) {
+    violations.push(
+      `Detached GPG signature verification failed (${sigVerification.error || "invalid_signature"}).`,
+    );
+  }
+
+  const tampered = !digestValid || !consistentVerdict;
+  const valid = !tampered && (!signaturePresent || sigVerification.verified);
+
+  return {
+    valid,
+    tampered,
+    digestValid,
+    consistentVerdict,
+    computedDigest,
+    recordedDigest,
+    signaturePresent,
+    signatureVerified: sigVerification.verified,
+    signerKey: sigVerification.signerKey || null,
+    signatureError: sigVerification.error || null,
+    violations,
+    verdict: data,
+  };
+}
+
+/**
+ * Loads latest verdict from project if exists and enriches with real-time integrity
+ * and detached GPG signature verification.
  * @param {string} [projectRoot]
  * @returns {object|null}
  */
 export function loadLatestVerdict(projectRoot = process.cwd()) {
   const verdictPath = resolve(projectRoot, ".governance", "evidence", "verdict.json");
-  if (existsSync(verdictPath)) {
-    try {
-      return JSON.parse(readFileSync(verdictPath, "utf8"));
-      const data = JSON.parse(readFileSync(verdictPath, "utf8"));
-      const sigVerification = verifyEvidenceSignature(projectRoot);
-      data.liveAttestation = sigVerification.verified
-        ? {
-            signed: true,
-            verified: true,
-            signerKey: sigVerification.signerKey,
-            description: `Cryptographically verified via detached GPG signature (key: ${sigVerification.signerKey})`,
-          }
-        : {
-            signed: false,
-            verified: false,
-            signerKey: null,
-            description: "Unsigned (Detached signature missing or invalid)",
-          };
-      return data;
-    } catch {
-      return null;
-    }
+  if (!existsSync(verdictPath)) {
+    return null;
   }
-  return null;
+
+  const check = verifyVerdictIntegrity(projectRoot);
+  if (!check.verdict) {
+    return null;
+  }
+
+  const data = check.verdict;
+  data.integrity = {
+    valid: check.valid,
+    tampered: check.tampered,
+    digestValid: check.digestValid,
+    consistentVerdict: check.consistentVerdict,
+    violations: check.violations,
+  };
+  data.liveAttestation = check.signatureVerified
+    ? {
+        signed: true,
+        verified: true,
+        signerKey: check.signerKey,
+        description: `Cryptographically verified via detached GPG signature (key: ${check.signerKey})`,
+      }
+    : check.signaturePresent
+      ? {
+          signed: false,
+          verified: false,
+          signerKey: check.signerKey,
+          description: `INVALID detached GPG signature (${check.signatureError || "verification failed"})`,
+        }
+      : {
+          signed: false,
+          verified: false,
+          signerKey: null,
+          description: "Unsigned (Detached signature missing or invalid)",
+        };
+
+  return data;
 }
 
 /**
  * Formats a terminal summary of the latest verdict.
+ * Rejects tampered verdicts loudly rather than displaying forged approval status.
  * @param {object} verdict
  * @returns {string}
  */
@@ -367,22 +535,34 @@ export function formatVerdictTerminal(verdict) {
     return "[INFO] No governance verdict has been generated yet. Run 'governance check' first.";
   }
 
+  const isTampered = Boolean(verdict.integrity?.tampered);
+  const displayVerdict = isTampered ? `TAMPERED / INVALID (claimed: ${verdict.verdict})` : verdict.verdict;
+
   const lines = [
     `\n================================================================`,
-    `   GOVERNANCE VERDICT SUMMARY`,
+    isTampered ? `   GOVERNANCE VERDICT SUMMARY [INTEGRITY FAILURE]` : `   GOVERNANCE VERDICT SUMMARY`,
     `================================================================`,
-    `Verdict:     ${verdict.verdict}`,
+    `Verdict:     ${displayVerdict}`,
     `Summary:     ${verdict.summary}`,
     `Timestamp:   ${verdict.timestamp}`,
     `Profile:     ${verdict.policy?.profile || "standard"}`,
     `Signer:      ${verdict.attestation?.userName || "Unknown"} <${verdict.attestation?.userEmail || "unknown"}>`,
     `Commit:      ${verdict.attestation?.commitSha ? verdict.attestation.commitSha.slice(0, 10) : "N/A"}`,
     `Signature:   ${verdict.signature}`,
+    `Integrity:   ${isTampered ? "FAILED (Tampering detected)" : "VERIFIED (SHA-256 digest intact)"}`,
     `Attestation: ${verdict.liveAttestation?.description || verdict.evidenceAttestation?.scheme || "N/A"}`,
     `Evidence:    .governance/evidence/verdict.json`,
     `Report:      .governance/evidence/report.md`,
-    `================================================================\n`,
   ];
+
+  if (isTampered && Array.isArray(verdict.integrity?.violations)) {
+    lines.push(`----------------------------------------------------------------`);
+    for (const v of verdict.integrity.violations) {
+      lines.push(`[FAIL] ${v}`);
+    }
+  }
+
+  lines.push(`================================================================\n`);
 
   return lines.join("\n");
 }
