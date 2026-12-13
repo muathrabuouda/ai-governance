@@ -55,6 +55,7 @@ import {
 import {
   canAgentExecuteAction,
   initAgentContract,
+  installAgentPreCommitHook,
   isPathProtected,
   loadAgentContract,
   auditAgentChanges,
@@ -1854,6 +1855,34 @@ test("1.3 pdf generated", () => {});
         } finally {
           rmSync(initDir, { recursive: true, force: true });
         }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("installAgentPreCommitHook installs portable fail-closed hook and preserves existing hooks", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-agent-hook-"));
+      try {
+        // Fails closed when .git does not exist
+        assert.equal(installAgentPreCommitHook(tempDir), false);
+
+        // Initialize git repo and pre-existing user hook
+        execSync("git init -q", { cwd: tempDir });
+        const hookPath = join(tempDir, ".git", "hooks", "pre-commit");
+        writeFileSync(hookPath, "#!/usr/bin/env sh\necho 'user custom hook'\n", "utf8");
+
+        // Install agent pre-commit hook
+        assert.equal(installAgentPreCommitHook(tempDir), true);
+        const content = readFileSync(hookPath, "utf8");
+        assert.match(content, /echo 'user custom hook'/);
+        assert.match(content, /command -v governance/);
+        assert.match(content, /npx --yes github:muathrabuouda\/ai-governance agent:audit/);
+        assert.match(content, /Fail-Closed/);
+
+        // Idempotent: running twice does not duplicate the marker block
+        assert.equal(installAgentPreCommitHook(tempDir), true);
+        const contentSecondRun = readFileSync(hookPath, "utf8");
+        assert.equal(contentSecondRun.split("# --- GOVERNANCE AGENT PRE-COMMIT AUDIT ---").length - 1, 1);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

@@ -8,7 +8,7 @@
  */
 
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getGovernanceStateDir } from "./state-guardian.mjs";
 import { getGovernanceDocsRelDir } from "./scaffold.mjs";
@@ -600,18 +600,58 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
 }
 
 /**
- * Installs Git pre-commit hook in .git/hooks/pre-commit for real-time agent boundary enforcement.
+ * Installs a portable Git pre-commit hook in .git/hooks/pre-commit for real-time agent boundary enforcement.
+ * Preserves existing pre-commit hooks by appending a marked snippet instead of overwriting.
+ * Resolves governance CLI portably (global binary -> local repo bin -> npx GitHub fallback) and fails closed if unavailable.
+ *
  * @param {string} [projectRoot]
  * @returns {boolean}
  */
 export function installAgentPreCommitHook(projectRoot = process.cwd()) {
-  const hooksDir = resolve(projectRoot, ".git", "hooks");
+  const gitDir = resolve(projectRoot, ".git");
+  if (!existsSync(gitDir)) {
+    console.error(`[FAIL] No .git directory found at "${projectRoot}". Run "git init" first.`);
+    return false;
+  }
+
+  const hooksDir = resolve(gitDir, "hooks");
   if (!existsSync(hooksDir)) {
     mkdirSync(hooksDir, { recursive: true });
   }
+
+  const hookMarker = "# --- GOVERNANCE AGENT PRE-COMMIT AUDIT ---";
+  const agentHookSnippet = `
+${hookMarker}
+if command -v governance >/dev/null 2>&1; then
+  governance agent:audit || exit 1
+elif [ -f "./bin/governance.mjs" ]; then
+  node ./bin/governance.mjs agent:audit || exit 1
+elif command -v npx >/dev/null 2>&1; then
+  npx --yes github:muathrabuouda/ai-governance agent:audit || exit 1
+else
+  echo "[FAIL] Governance CLI not found. Agent pre-commit audit aborted (Fail-Closed)." >&2
+  exit 1
+fi
+# --- END GOVERNANCE AGENT PRE-COMMIT AUDIT ---
+`;
+
   const hookFile = resolve(hooksDir, "pre-commit");
-  const scriptContent = `#!/bin/sh\n# AI Governance Agent Pre-Commit Hook\nnode bin/governance.mjs agent:audit || {\n  echo "[FAIL] Pre-commit agent boundary enforcement failed!"\n  exit 1\n}\n`;
-  writeFileSync(hookFile, scriptContent, { mode: 0o755 });
+  if (existsSync(hookFile)) {
+    const existingContent = readFileSync(hookFile, "utf8");
+    if (existingContent.includes(hookMarker)) {
+      return true;
+    }
+    writeFileSync(hookFile, existingContent.trimEnd() + "\n" + agentHookSnippet, "utf8");
+  } else {
+    writeFileSync(hookFile, `#!/usr/bin/env sh\n` + agentHookSnippet, "utf8");
+  }
+
+  try {
+    chmodSync(hookFile, 0o755);
+  } catch {
+    // Non-fatal on Windows filesystems
+  }
+
   return true;
 }
 

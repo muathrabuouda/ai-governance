@@ -696,7 +696,10 @@ const COMMANDS = {
   "agent:install-hook": {
     description: "Install Git pre-commit hook to enforce agent permissions before commit",
     action: () => {
-      installAgentPreCommitHook(process.cwd());
+      const ok = installAgentPreCommitHook(process.cwd());
+      if (!ok) {
+        process.exit(1);
+      }
       console.log(`[PASS] Agent pre-commit hook installed successfully in .git/hooks/pre-commit`);
     },
   },
