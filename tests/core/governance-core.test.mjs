@@ -2016,5 +2016,64 @@ test("1.3 pdf generated", () => {});
         `package.json version "${repoPkg.version}" must be strict SemVer 2.0.0 without leading zeros`,
       );
     });
+
+    test("gateway and agent:audit block sed -i / mv on existing tests while allowing new test additions", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-test-add-only-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "tests", "booking"), { recursive: true });
+        const existingTestPath = join(tempDir, "tests", "booking", "cancel.test.ts");
+        writeFileSync(existingTestPath, "expect(true).toBe(true);\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: add existing test and contract"', { cwd: tempDir });
+
+        // 1. Gateway MUST block sed -i disabling assertions on existing test file
+        const sedRes = interceptShellCommand(
+          "sed -i 's/expect(/\\/\\/ expect(/' tests/booking/cancel.test.ts",
+          { projectRoot: tempDir, action: "modify", target: "tests/booking/cancel.test.ts" },
+        );
+        assert.equal(sedRes.allowed, false);
+        assert.match(sedRes.error, /GATEWAY DENIED.*test_addition_only/i);
+
+        // 2. Gateway MUST block mv removing existing test file
+        const mvRes = interceptShellCommand("mv tests/booking/cancel.test.ts /tmp/", {
+          projectRoot: tempDir,
+        });
+        assert.equal(mvRes.allowed, false);
+        assert.match(mvRes.error, /GATEWAY DENIED.*deleteTestFiles/i);
+
+        // 3. Second line of defense: agent:audit MUST reject direct modification of existing test file
+        writeFileSync(existingTestPath, "// expect(true).toBe(true);\n", "utf8");
+        const auditAfterModify = auditAgentChanges(tempDir);
+        assert.equal(auditAfterModify.passed, false);
+        assert.ok(
+          auditAfterModify.violations.some((v) => /\[FORBIDDEN ACTION\].*modify existing test file/i.test(v)),
+          `Expected FORBIDDEN ACTION for modified test file, got: ${auditAfterModify.violations.join("; ")}`,
+        );
+
+        // 4. Restore existing test and verify adding a BRAND-NEW test file via gateway exec is ALLOWED
+        execSync("git checkout -- tests/booking/cancel.test.ts", { cwd: tempDir });
+        const newTestRes = interceptShellCommand("echo // new test > tests/booking/refund.test.ts", {
+          projectRoot: tempDir,
+          action: "write",
+          target: "tests/booking/refund.test.ts",
+        });
+        assert.equal(newTestRes.allowed, true);
+        assert.equal(newTestRes.exitCode, 0);
+
+        const auditAfterAdd = auditAgentChanges(tempDir);
+        assert.equal(
+          auditAfterAdd.passed,
+          true,
+          `Expected new test addition to pass audit, got: ${auditAfterAdd.violations.join("; ")}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

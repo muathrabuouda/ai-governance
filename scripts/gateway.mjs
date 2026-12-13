@@ -84,8 +84,8 @@ export function parseCommandIntent(command) {
     }
   }
 
-  // 2. Destructive file deletion detection (rm, rimraf, del)
-  const rmRegex = /(?:rm(?:\s+-[rfiv]+)*|rimraf|del(?:\s+\/[fq]+)*)\s+([^;&|]+)/i;
+  // 2. Destructive file deletion detection (rm, git rm, rimraf, del)
+  const rmRegex = /(?:git\s+rm|rm(?:\s+-[rfiv]+)*|rimraf|del(?:\s+\/[fq]+)*)\s+([^;&|]+)/i;
   const rmMatch = trimmed.match(rmRegex);
   if (rmMatch) {
     const targets = rmMatch[1]
@@ -96,6 +96,64 @@ export function parseCommandIntent(command) {
       intent: "delete",
       targets,
     };
+  }
+
+  // 2b. Destructive file move/rename detection (mv, git mv, move)
+  // Moving a file removes it from its original path; treat source paths as deletion targets.
+  const mvRegex = /(?:^|[;&|]\s*)(?:git\s+)?(?:mv|move)\s+([^;&|]+)/i;
+  const mvMatch = trimmed.match(mvRegex);
+  if (mvMatch) {
+    const mvArgs = mvMatch[1]
+      .trim()
+      .split(/\s+/)
+      .filter((t) => !t.startsWith("-"));
+    if (mvArgs.length >= 2) {
+      return {
+        intent: "delete",
+        targets: mvArgs.slice(0, -1),
+      };
+    }
+  }
+
+  // 2c. In-place file modification detection (sed -i, perl -i)
+  const inPlaceRegex = /(?:^|[;&|]\s*)(?:sed|perl)\s+([^;&|]+)/i;
+  const inPlaceMatch = trimmed.match(inPlaceRegex);
+  if (inPlaceMatch && /(?:^|\s)-[a-zA-Z]*i/.test(` ${inPlaceMatch[1]}`)) {
+    const tokens = [];
+    const tokenRegex = /'[^']*'|"[^"]*"|\S+/g;
+    let m;
+    while ((m = tokenRegex.exec(inPlaceMatch[1])) !== null) {
+      tokens.push(m[0]);
+    }
+
+    // Filter out flags and the first script expression (or macOS backup suffix '')
+    const targets = [];
+    let sawExpression = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.startsWith("-")) {
+        // -e <expr> consumes the next token as an expression
+        if (tok === "-e" && i + 1 < tokens.length) {
+          sawExpression = true;
+          i++;
+        }
+        continue;
+      }
+      const unquoted = tok.replace(/^['"]|['"]$/g, "");
+      if (unquoted === "") continue; // macOS `sed -i ''` empty backup suffix
+      if (!sawExpression) {
+        sawExpression = true;
+        continue;
+      }
+      targets.push(unquoted);
+    }
+
+    if (targets.length > 0) {
+      return {
+        intent: "modify",
+        targets,
+      };
+    }
   }
 
   // 3. Shell redirection to files (> or >>)

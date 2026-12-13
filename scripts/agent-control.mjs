@@ -34,6 +34,7 @@ export const DEFAULT_AGENT_CONTRACT = {
   ],
   forbiddenActions: {
     deleteTestFiles: true,
+    modifyExistingTestFiles: true,
     modifyExistingAdrs: true,
     unapprovedDependencyAdditions: true,
     alterSpecWithoutHumanSignoff: true,
@@ -158,6 +159,21 @@ function normalizeRelPath(path) {
 }
 
 /**
+ * Checks whether a relative path refers to a test file.
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function isTestFilePath(relPath) {
+  const norm = normalizeRelPath(relPath);
+  return (
+    norm.startsWith("test/") ||
+    norm.startsWith("tests/") ||
+    norm.includes(".test.") ||
+    norm.includes(".spec.")
+  );
+}
+
+/**
  * Checks if a relative path matches any protected path or directory prefix.
  * @param {string} relPath
  * @param {string[]} protectedPaths
@@ -246,18 +262,24 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       );
     }
 
-    // 2. Check Test Deletions Violation
+    // 2. Check Test Deletions & Existing Test Modifications (test_addition_only)
     if (contract.forbiddenActions.deleteTestFiles && (statusCode === "D" || statusCode === "MD")) {
-      const isTestFile =
-        filePath.startsWith("test/") ||
-        filePath.startsWith("tests/") ||
-        filePath.includes(".test.") ||
-        filePath.includes(".spec.");
-
-      if (isTestFile) {
+      if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
           `[FORBIDDEN ACTION] Agent attempted to delete test file "${filePath}". Deleting test coverage is strictly prohibited.`,
+        );
+      }
+    }
+
+    if (
+      contract.forbiddenActions.modifyExistingTestFiles !== false &&
+      (statusCode === "M" || statusCode === "MM")
+    ) {
+      if (isTestFilePath(filePath)) {
+        recordViolation(
+          filePath,
+          `[FORBIDDEN ACTION] Agent attempted to modify existing test file "${filePath}". Contract enforces "test_addition_only"; modifying existing tests or disabling assertions is strictly prohibited.`,
         );
       }
     }
@@ -436,19 +458,25 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
     }
   }
 
-  // 2. Check Test Deletions
+  // 2. Check Test Deletions & Existing Test Modifications (test_addition_only)
   if (action === "delete" && contract.forbiddenActions.deleteTestFiles) {
-    const norm = normalizeRelPath(targetPath);
-    if (
-      norm.startsWith("test/") ||
-      norm.startsWith("tests/") ||
-      norm.includes(".test.") ||
-      norm.includes(".spec.")
-    ) {
+    if (isTestFilePath(targetPath)) {
       return {
         allowed: false,
         reason: `Deleting test file "${targetPath}" is strictly prohibited by agent contract.`,
         rule: "forbiddenActions:deleteTestFiles",
+      };
+    }
+  }
+
+  if (contract.forbiddenActions.modifyExistingTestFiles !== false && isTestFilePath(targetPath)) {
+    const norm = normalizeRelPath(targetPath);
+    const fullTargetPath = resolve(projectRoot, norm);
+    if (action === "modify" || (action === "write" && existsSync(fullTargetPath))) {
+      return {
+        allowed: false,
+        reason: `Modifying existing test file "${targetPath}" is prohibited by agent contract (test_addition_only). Only new test files may be added.`,
+        rule: "forbiddenActions:modifyExistingTestFiles",
       };
     }
   }
