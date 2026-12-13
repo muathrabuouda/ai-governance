@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.11](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.11) - 2026-12-13
+
+### Fixed
+
+- Enforced `test_addition_only` (`forbiddenActions.modifyExistingTestFiles`) in both the Execution Gateway (`canAgentExecuteAction()` and `parseCommandIntent()` for `sed -i` / `perl -i`) and `auditAgentChanges()` so agents cannot weaken or disable assertions in existing test files while still allowing new test file additions.
+- Added `mv` / `git mv` / `move` detection in `parseCommandIntent()` so moving test files or protected files is blocked at the gateway (`GATEWAY DENIED`).
+- Ensured `package.json` preserves its trailing newline so `npm run format` passes cleanly after release tagging.
+
 ## [v1.02.10](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.10) - 2026-12-13
 
 ### Fixed
