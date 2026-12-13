@@ -227,6 +227,14 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
   for (const line of lines) {
     const statusCode = line.slice(0, 2).trim();
     const filePath = line.slice(2).trim();
+    const normEntry = normalizeRelPath(filePath);
+
+    // Ignore internally generated governance evidence artifacts (e.g. agent-execution.log, verdict.json, report.md)
+    // Direct agent tampering with agent-execution.log remains blocked in canAgentExecuteAction() via protectedPaths.
+    if (normEntry === ".governance/evidence" || normEntry.startsWith(".governance/evidence/")) {
+      continue;
+    }
+
     auditedFiles.push(filePath);
 
     // 1. Check Protected Paths Violation

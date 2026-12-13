@@ -721,7 +721,11 @@ const COMMANDS = {
 
       if (shellCmd) {
         console.log(`[GATEWAY] Intercepting command execution: "${shellCmd}"...`);
-        const res = interceptShellCommand(shellCmd, { projectRoot: process.cwd() });
+        const res = interceptShellCommand(shellCmd, {
+          projectRoot: process.cwd(),
+          action: actionArg || undefined,
+          target: targetArg || undefined,
+        });
         if (!res.allowed) {
           console.error(`\n[FAIL] Security Violation: Gateway blocked execution!`);
           console.error(`       ${res.error}`);

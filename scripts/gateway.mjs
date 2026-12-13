@@ -217,9 +217,18 @@ export function interceptShellCommand(commandString, options = {}) {
   const actor = options.actor || "autonomous_agent";
   const intentMeta = parseCommandIntent(commandString);
 
-  // Intercept and evaluate targets and action intent
+  // Build complete list of (action, target) pairs to evaluate before execution.
+  // Evaluates both explicit --action/--target declarations and parsed shell intent targets
+  // so an agent cannot declare a benign target while running a destructive shell command.
+  const checksToRun = [];
+  if (options.action && options.target) {
+    checksToRun.push({ action: options.action, target: options.target });
+  }
   for (const target of intentMeta.targets) {
-    const action = intentMeta.intent;
+    checksToRun.push({ action: intentMeta.intent, target });
+  }
+
+  for (const { action, target } of checksToRun) {
     const check = canAgentExecuteAction(action, target, {
       projectRoot,
       command: commandString,
@@ -245,11 +254,18 @@ export function interceptShellCommand(commandString, options = {}) {
     }
   }
 
+  // Determine canonical action and target for the execution audit log:
+  // Prefer explicit --action/--target, then parsed file intent target, falling back to shell_exec.
+  const loggedAction = options.action || (intentMeta.intent !== "exec" ? intentMeta.intent : "shell_exec");
+  const loggedTarget =
+    options.target ||
+    (intentMeta.intent !== "exec" && intentMeta.targets[0] ? intentMeta.targets[0] : commandString);
+
   // Pre-execution checks passed. Execute command via spawnSync
   logAgentExecution(
     {
-      action: "shell_exec",
-      target: commandString,
+      action: loggedAction,
+      target: loggedTarget,
       actor,
       status: "ALLOWED",
     },
@@ -270,8 +286,8 @@ export function interceptShellCommand(commandString, options = {}) {
 
   logAgentExecution(
     {
-      action: "shell_exec",
-      target: commandString,
+      action: loggedAction,
+      target: loggedTarget,
       actor,
       status,
       exitCode,
