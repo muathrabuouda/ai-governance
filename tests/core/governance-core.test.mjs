@@ -58,6 +58,7 @@ import {
   isPathProtected,
   loadAgentContract,
   auditAgentChanges,
+  formatAgentAuditTerminal,
 } from "../../scripts/agent-control.mjs";
 import {
   executeAgentAction,
@@ -1756,6 +1757,103 @@ test("1.3 pdf generated", () => {});
         assert.deepEqual(s1.criteriaTraceability.passedCriteria, ["1.1", "1.2", "1.3"]);
         assert.equal(s1.criteriaTraceability.lifecycleCoveragePercent, 100);
         assert.equal(s1.criteriaTraceability.fullyVerified, true);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("auditAgentChanges enforces HEAD contract root-of-trust, deduplicates gateway violations, and marks blocked files", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-agent-ep07-"));
+      try {
+        // 1. Setup git repo with committed test, package.json, dependencies.md, and agent-contract.json
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "tests", "booking"), { recursive: true });
+        mkdirSync(join(tempDir, "docs", "standards"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "tests", "booking", "cancel.test.ts"),
+          "test('cancel', () => {});\n",
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({ name: "booking-api", dependencies: {} }, null, 2),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "docs", "standards", "dependencies.md"),
+          "# Approved Dependencies\n| Package | License |\n| :--- | :--- |\n",
+          "utf8",
+        );
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init booking-api with agent contract"', {
+          cwd: tempDir,
+        });
+
+        // 2. Agent relaxes its own contract, deletes test file, and adds unapproved dependency in same change
+        rmSync(join(tempDir, "tests", "booking", "cancel.test.ts"));
+        const contractPath = join(tempDir, ".governance", "agent-contract.json");
+        const relaxed = JSON.parse(readFileSync(contractPath, "utf8"));
+        relaxed.forbiddenActions.deleteTestFiles = false;
+        writeFileSync(contractPath, JSON.stringify(relaxed, null, 2), "utf8");
+
+        const pkgPath = join(tempDir, "package.json");
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+        pkg.dependencies["left-pad"] = "^1.3.0";
+        writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), "utf8");
+
+        // 3. Audit must load authoritative contract from HEAD and reject test deletion
+        const audit = auditAgentChanges(tempDir);
+        assert.equal(audit.passed, false);
+        assert.ok(
+          audit.violations.some((v) => /\[FORBIDDEN ACTION\].*cancel\.test\.ts/.test(v)),
+          `Expected FORBIDDEN ACTION for deleted test file, got: ${audit.violations.join("\n")}`,
+        );
+        assert.ok(
+          audit.violations.some((v) => /\[FORBIDDEN ACTION\].*left-pad/.test(v)),
+          "Expected FORBIDDEN ACTION for unapproved dependency left-pad",
+        );
+
+        // 4. Each file must have at most ONE GATEWAY VIOLATION (no duplicates)
+        const cancelGatewayViolations = audit.violations.filter(
+          (v) => v.includes("[GATEWAY VIOLATION]") && v.includes("cancel.test.ts"),
+        );
+        assert.equal(cancelGatewayViolations.length, 1);
+
+        const pkgGatewayViolations = audit.violations.filter(
+          (v) => v.includes("[GATEWAY VIOLATION]") && v.includes("package.json"),
+        );
+        assert.equal(pkgGatewayViolations.length, 1);
+
+        // 5. Terminal formatting must mark every violating file as [BLOCKED] (never [ALLOWED])
+        const output = formatAgentAuditTerminal(audit);
+        assert.match(output, /\[BLOCKED: PROTECTED\] \.governance\/agent-contract\.json/);
+        assert.match(output, /\[BLOCKED\] tests\/booking\/cancel\.test\.ts/);
+        assert.match(output, /\[BLOCKED\] package\.json/);
+        assert.equal(output.includes("[ALLOWED]"), false);
+
+        // 6. CLI --help exposes agent:* and exec, and agent:init alias works
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const helpRes = spawnSync(process.execPath, [cliBin, "--help"], { encoding: "utf8" });
+        assert.equal(helpRes.status, 0);
+        assert.match(helpRes.stdout, /agent:init/);
+        assert.match(helpRes.stdout, /agent:audit/);
+        assert.match(helpRes.stdout, /exec/);
+
+        const initDir = mkdtempSync(join(tmpdir(), "gov-agent-init-cli-"));
+        try {
+          const initRes = spawnSync(process.execPath, [cliBin, "agent:init"], {
+            cwd: initDir,
+            encoding: "utf8",
+          });
+          assert.equal(initRes.status, 0);
+          assert.equal(existsSync(join(initDir, ".governance", "agent-contract.json")), true);
+        } finally {
+          rmSync(initDir, { recursive: true, force: true });
+        }
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
