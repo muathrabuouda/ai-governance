@@ -56,6 +56,19 @@ export function formatUgaritVersion(major, minor, patch) {
 }
 
 /**
+ * Converts a Ugarit padded tag (e.g. "v1.02.09") into a strict SemVer 2.0.0 string
+ * without leading zeros (e.g. "1.2.9") for package.json and npm compatibility.
+ *
+ * @param {string} ugaritTag
+ * @returns {string|null} Strict SemVer 2.0.0 string or null if input is invalid
+ */
+export function toSemverVersion(ugaritTag) {
+  const parsed = parseUgaritVersion(ugaritTag);
+  if (!parsed) return null;
+  return `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+}
+
+/**
  * Classifies the semantic bump required for a commit based on Conventional Commit message.
  *
  * @param {string} commitSubject - First line of commit message
@@ -183,14 +196,14 @@ export function createSignedUgaritTag(tagName, commitSha, tagMessage, projectRoo
   const escapedMessage = tagMessage.replace(/"/g, '\\"');
 
   try {
-    // Synchronize version inside package.json if present
+    // Synchronize strict SemVer 2.0.0 version (no leading zeros) inside package.json if present
     const pkgPath = resolve(projectRoot, "package.json");
     if (existsSync(pkgPath)) {
       try {
         const pkgData = JSON.parse(readFileSync(pkgPath, "utf8"));
-        const cleanVersion = tagName.replace(/^v/, "");
-        if (pkgData.version !== cleanVersion) {
-          pkgData.version = cleanVersion;
+        const semverVersion = toSemverVersion(tagName);
+        if (semverVersion && pkgData.version !== semverVersion) {
+          pkgData.version = semverVersion;
           writeFileSync(pkgPath, JSON.stringify(pkgData, null, 2) + "\n", "utf8");
         }
       } catch {

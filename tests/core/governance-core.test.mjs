@@ -71,6 +71,7 @@ import {
 import {
   parseUgaritVersion,
   formatUgaritVersion,
+  toSemverVersion,
   classifyCommitBump,
   computeNextTag,
   auditRepositoryTags,
@@ -1942,6 +1943,78 @@ test("1.3 pdf generated", () => {});
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+
+    test("governance exec logs explicit --action/--target and passes agent:audit without flagging gateway log", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-exec-ep08-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "src", "modules", "booking"), { recursive: true });
+        writeFileSync(join(tempDir, "src", "modules", "booking", "index.ts"), "export {};\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: add agent contract"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const execRes = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=write",
+            "--target=src/modules/booking/refund.ts",
+            "--",
+            "echo // refund > src/modules/booking/refund.ts",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execRes.status, 0, `governance exec failed: ${execRes.stderr}`);
+
+        const history = getAgentExecutionHistory(tempDir);
+        assert.ok(
+          history.some(
+            (h) =>
+              h.action === "write" &&
+              h.target === "src/modules/booking/refund.ts" &&
+              (h.status === "ALLOWED" || h.status === "SUCCESS"),
+          ),
+          `Expected write -> src/modules/booking/refund.ts in log, got: ${JSON.stringify(history)}`,
+        );
+
+        const audit = auditAgentChanges(tempDir);
+        assert.equal(
+          audit.passed,
+          true,
+          `Expected audit to pass, got violations: ${audit.violations.join("; ")}`,
+        );
+
+        // Direct agent modification to agent-execution.log itself MUST remain blocked
+        const logTamperCheck = canAgentExecuteAction("write", ".governance/evidence/agent-execution.log", {
+          projectRoot: tempDir,
+        });
+        assert.equal(logTamperCheck.allowed, false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("toSemverVersion strips leading zeros and package.json uses valid SemVer 2.0.0", () => {
+      assert.equal(toSemverVersion("v1.00.00"), "1.0.0");
+      assert.equal(toSemverVersion("v1.02.09"), "1.2.9");
+      assert.equal(toSemverVersion("v1.02.10"), "1.2.10");
+      assert.equal(toSemverVersion("v2.10.05"), "2.10.5");
+      assert.equal(toSemverVersion("invalid"), null);
+
+      // Verify repository package.json always holds strict SemVer 2.0.0 (no leading zeros)
+      const repoPkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8"));
+      assert.match(
+        repoPkg.version,
+        /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/,
+        `package.json version "${repoPkg.version}" must be strict SemVer 2.0.0 without leading zeros`,
+      );
     });
   });
 });
