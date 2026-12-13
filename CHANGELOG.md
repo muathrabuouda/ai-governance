@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.09](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.09) - 2026-12-13
+
+### Fixed
+
+- Passed explicit `--action` and `--target` flags through `governance exec` into `interceptShellCommand()` so `agent-execution.log` records the real action and file target (while still validating parsed shell intent).
+- Excluded internally generated `.governance/evidence/` artifacts (including `agent-execution.log`) from `auditAgentChanges()` working-tree protected-path false positives while keeping direct agent tampering blocked via `canAgentExecuteAction()`.
+- Formatted `package.json`, `scripts/repo-map.mjs`, `scripts/scaffold.mjs`, and `scripts/traceability.mjs` so `npm run format` and `npm run check` pass cleanly.
+
 ## [v1.02.08](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.08) - 2026-12-13
 
 ### Fixed
