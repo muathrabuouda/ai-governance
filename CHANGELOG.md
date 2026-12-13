@@ -5,6 +5,19 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.06](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.06) - 2026-12-13
+
+### Added
+
+- `governance evidence:verify` CLI command verifying SHA-256 content digest, verdict-to-gates semantic consistency, and detached GPG signature (`--strict` / `--require-signature`).
+- `verifyVerdictIntegrity()` in `scripts/verdict-engine.mjs` to detect hand-edited `verdict.json` files even without GPG signatures.
+- `parseTestRunnerOutput()` and `saveExecutionTestReport()` in `scripts/traceability.mjs` to persist `.governance/evidence/test-results.json` automatically during `governance check`.
+
+### Fixed
+
+- Removed dead early `return` inside `loadLatestVerdict()` in `scripts/verdict-engine.mjs` so `governance verdict` verifies digest & GPG signature and exits non-zero on tampered verdicts.
+- Captured Stage 8 test runner output in `scripts/stack-runner.mjs` and `bin/governance.mjs` so passing bound acceptance criteria advance from `BOUND` to `PASSED` (`fullyVerified: true`).
+
 ## [v1.02.05](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.05) - 2026-12-13
 
 ### Fixed
