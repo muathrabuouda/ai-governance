@@ -5,6 +5,15 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.07](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.07) - 2026-12-13
+
+### Fixed
+
+- Enforced Git `HEAD` root-of-trust inside `loadAgentContract()` so agents cannot relax `.governance/agent-contract.json` in the same uncommitted change to bypass `deleteTestFiles` or other forbidden action rules.
+- Removed duplicate `GATEWAY VIOLATION` and `GATEWAY NOTICE` messages in `auditAgentChanges()`.
+- Fixed `formatAgentAuditTerminal()` to mark every file with any policy or gateway violation as `[BLOCKED]` (or `[BLOCKED: PROTECTED]`) instead of `[ALLOWED]`.
+- Added `agent:init` CLI command matching `README.md` (with `init:contract` retained as an alias) and listed all `agent:*` and `exec` commands in `governance --help`.
+
 ## [v1.02.06](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.06) - 2026-12-13
 
 ### Added
