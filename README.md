@@ -140,9 +140,14 @@ governance <command> [options]
 | :------------------------------ | :----------------------------------------------------------------------------------------------------- |
 | `check [--profile=...]`         | Multi-stack verification pipeline enforcing all 9 policy gates (strict, standard, lenient).            |
 | `verdict`                       | Displays the latest cryptographic governance verdict and audit proof summary.                          |
+| `evidence:sign [--key=...]`     | Cryptographically signs `.governance/evidence/verdict.json` with a detached GPG signature.             |
+| `evidence:verify [--strict]`    | Verifies SHA-256 content digest, semantic consistency, and detached GPG signature of `verdict.json`.   |
 | `trace [story]`                 | Displays the requirement-to-code and test traceability matrix.                                         |
+| `agent:init [--force]`          | Initializes or resets the Agent Governance Contract (alias: `init:contract`).                          |
 | `agent:audit`                   | Audits working tree changes against Agent Governance Contract rules and protected paths.               |
-| `agent:init [--force]`          | Initializes or resets the Agent Governance Contract (`.governance/agent-contract.json`).               |
+| `agent:check`                   | Checks pre-execution agent permission (`--action=<type> --target=<path>`).                             |
+| `agent:log`                     | Displays audit log history of agent execution attempts and gateway enforcement.                        |
+| `exec -- <command>`             | Executes commands or actions through the Active Execution Gateway.                                     |
 | `status`                        | Summarizes project governance status, registered ADRs, and active story progression.                   |
 | `init [title] [--force]`        | Initializes the full 3-pillar methodology documentation suite safely.                                  |
 | `approve:spec [name] [--prune]` | Formally approves and cryptographically locks Acceptance Criteria into `.governance/state.json`.       |

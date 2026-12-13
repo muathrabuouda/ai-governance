@@ -763,8 +763,16 @@ const COMMANDS = {
       console.log(`================================================================\n`);
     },
   },
+  "agent:init": {
+    description: "Initialize or reset Agent Governance Contract: governance agent:init [--force]",
+    action: () => {
+      const isForce = args.includes("--force") || args.includes("-f");
+      initAgentContract(process.cwd(), isForce);
+    },
+  },
   "init:contract": {
-    description: "Initialize or reset Agent Governance Contract: governance init:contract [--force]",
+    description:
+      "Alias for agent:init — initialize Agent Governance Contract: governance init:contract [--force]",
     action: () => {
       const isForce = args.includes("--force") || args.includes("-f");
       initAgentContract(process.cwd(), isForce);
@@ -1013,6 +1021,22 @@ ${Object.entries(COMMANDS)
     ].includes(cmd),
   )
   .map(([name, meta]) => `   ${name.padEnd(16)} ${meta.description}`)
+  .join("\n")}
+
+Agent Control & Execution Gateway:
+${Object.entries(COMMANDS)
+  .filter(([cmd]) =>
+    [
+      "agent:init",
+      "init:contract",
+      "agent:audit",
+      "agent:check",
+      "agent:log",
+      "agent:install-hook",
+      "exec",
+    ].includes(cmd),
+  )
+  .map(([name, meta]) => `   ${name.padEnd(18)} ${meta.description}`)
   .join("\n")}
 
 Reference Demos & Methodology:
