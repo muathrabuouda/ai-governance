@@ -40,7 +40,10 @@ export function getGovernanceDocsRelDir(projectRoot = process.cwd()) {
     try {
       const policy = JSON.parse(readFileSync(policyPath, "utf8"));
       if (typeof policy.docs_dir === "string" && policy.docs_dir.trim() !== "") {
-        return policy.docs_dir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        return policy.docs_dir
+          .trim()
+          .replace(/\\/g, "/")
+          .replace(/^\/+|\/+$/g, "");
       }
     } catch {
       // Fallback to default docs directory when policy JSON cannot be parsed.

@@ -13,6 +13,8 @@ for (const f of files) {
   lines.push(`- ${f}: ${names.length ? names.join(", ") : "(no exports)"}`);
 }
 const docsRel = getGovernanceDocsRelDir(process.cwd());
-const destMapPath = existsSync(`${docsRel}/lifecycle`) ? `${docsRel}/lifecycle/repo-map.md` : `${docsRel}/repo-map.md`;
+const destMapPath = existsSync(`${docsRel}/lifecycle`)
+  ? `${docsRel}/lifecycle/repo-map.md`
+  : `${docsRel}/repo-map.md`;
 writeFileSync(destMapPath, lines.join("\n") + "\n");
 console.log(`${destMapPath}: ${files.length} files, ~${Math.round(lines.join("\n").length / 4)} tokens`);
