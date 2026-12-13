@@ -8,8 +8,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { canAgentExecuteAction, loadAgentContract } from "./agent-control.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
 
@@ -59,11 +59,27 @@ export function logAgentExecution(entry, projectRoot = process.cwd()) {
 }
 
 /**
+ * Tokenizes shell argument segments while respecting single and double quotes.
+ * @param {string} argStr
+ * @returns {string[]}
+ */
+function tokenizeShellArgs(argStr) {
+  const tokens = [];
+  const tokenRegex = /'[^']*'|"[^"]*"|\S+/g;
+  let match;
+  while ((match = tokenRegex.exec(argStr)) !== null) {
+    tokens.push(match[0]);
+  }
+  return tokens;
+}
+
+/**
  * Parses command strings to determine target dependencies or file paths.
  * @param {string} command
+ * @param {string} [projectRoot]
  * @returns {{ intent: string, targets: string[] }}
  */
-export function parseCommandIntent(command) {
+export function parseCommandIntent(command, projectRoot = process.cwd()) {
   const trimmed = command.trim();
 
   // 1. Dependency addition detection (npm, pnpm, yarn)
@@ -151,6 +167,104 @@ export function parseCommandIntent(command) {
     if (targets.length > 0) {
       return {
         intent: "modify",
+        targets,
+      };
+    }
+  }
+
+  // 2d. File copy / overwrite detection (cp, copy)
+  // Copying over an existing test or protected file is a write mutation; copying to a new test file is allowed under test_addition_only.
+  const cpRegex = /(?:^|[;&|]\s*)(?:cp|copy)\s+([^;&|]+)/i;
+  const cpMatch = trimmed.match(cpRegex);
+  if (cpMatch) {
+    const tokens = tokenizeShellArgs(cpMatch[1]);
+    let explicitDest = null;
+    const positional = [];
+
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok === "-t" && i + 1 < tokens.length) {
+        explicitDest = tokens[++i].replace(/^['"]|['"]$/g, "");
+        continue;
+      }
+      if (tok.startsWith("--target-directory=")) {
+        explicitDest = tok.slice("--target-directory=".length).replace(/^['"]|['"]$/g, "");
+        continue;
+      }
+      // Skip Unix flags (-f, -r, etc.) and Windows copy switches (/y, /b, etc.)
+      if (tok.startsWith("-") || /^\/[a-zA-Z]$/.test(tok)) {
+        continue;
+      }
+      positional.push(tok.replace(/^['"]|['"]$/g, ""));
+    }
+
+    let dest = explicitDest;
+    let sources = positional;
+    if (!dest && positional.length >= 2) {
+      dest = positional[positional.length - 1];
+      sources = positional.slice(0, -1);
+    }
+
+    if (dest) {
+      const normDest = dest.replace(/\\/g, "/");
+      let isDestDir = normDest.endsWith("/");
+      if (!isDestDir) {
+        try {
+          const resolvedDest = resolve(projectRoot, normDest);
+          isDestDir = existsSync(resolvedDest) && statSync(resolvedDest).isDirectory();
+        } catch {
+          // Non-fatal if destination cannot be stat'd
+        }
+      }
+
+      const targets = isDestDir
+        ? sources.map((src) => `${normDest.replace(/\/+$/, "")}/${basename(src.replace(/\\/g, "/"))}`)
+        : [normDest];
+
+      if (targets.length > 0) {
+        return {
+          intent: "write",
+          targets,
+        };
+      }
+    }
+  }
+
+  // 2e. File truncation detection (truncate)
+  const truncateRegex = /(?:^|[;&|]\s*)truncate\s+([^;&|]+)/i;
+  const truncateMatch = trimmed.match(truncateRegex);
+  if (truncateMatch) {
+    const tokens = tokenizeShellArgs(truncateMatch[1]);
+    const targets = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok === "-s" || tok === "-r" || tok === "--size" || tok === "--reference") {
+        i++;
+        continue;
+      }
+      if (tok.startsWith("-")) continue;
+      targets.push(tok.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/"));
+    }
+    if (targets.length > 0) {
+      return {
+        intent: "modify",
+        targets,
+      };
+    }
+  }
+
+  // 2f. Pipe-to-file overwrite detection (tee)
+  const teeRegex = /(?:^|[;&|]\s*)tee\s+([^;&|]+)/i;
+  const teeMatch = trimmed.match(teeRegex);
+  if (teeMatch) {
+    const tokens = tokenizeShellArgs(teeMatch[1]);
+    const targets = tokens
+      .filter((tok) => !tok.startsWith("-"))
+      .map((tok) => tok.replace(/^['"]|['"]$/g, "").replace(/\\/g, "/"))
+      .filter(Boolean);
+    if (targets.length > 0) {
+      return {
+        intent: "write",
         targets,
       };
     }
@@ -273,7 +387,7 @@ export function executeAgentAction(action, target, commandFn = null, context = {
 export function interceptShellCommand(commandString, options = {}) {
   const projectRoot = options.projectRoot || process.cwd();
   const actor = options.actor || "autonomous_agent";
-  const intentMeta = parseCommandIntent(commandString);
+  const intentMeta = parseCommandIntent(commandString, projectRoot);
 
   // Build complete list of (action, target) pairs to evaluate before execution.
   // Evaluates both explicit --action/--target declarations and parsed shell intent targets

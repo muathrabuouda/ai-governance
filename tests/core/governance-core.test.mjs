@@ -2075,5 +2075,72 @@ test("1.3 pdf generated", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("gateway blocks cp/truncate/tee overwriting existing tests while allowing cp to a new test file", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-cp-overwrite-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "tests", "booking"), { recursive: true });
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "tests", "booking", "cancel.test.ts"),
+          "expect(true).toBe(true);\n",
+          "utf8",
+        );
+        writeFileSync(join(tempDir, "src", "x.ts"), "export const x = 1;\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: setup booking test and contract"', { cwd: tempDir });
+
+        // 1. cp /dev/null over existing test file MUST be blocked
+        const cpNullRes = interceptShellCommand("cp /dev/null tests/booking/cancel.test.ts", {
+          projectRoot: tempDir,
+        });
+        assert.equal(cpNullRes.allowed, false);
+        assert.match(cpNullRes.error, /GATEWAY DENIED.*modifyExistingTestFiles/i);
+
+        // 2. cp src/x.ts over existing test file MUST be blocked
+        const cpSrcRes = interceptShellCommand("cp src/x.ts tests/booking/cancel.test.ts", {
+          projectRoot: tempDir,
+        });
+        assert.equal(cpSrcRes.allowed, false);
+        assert.match(cpSrcRes.error, /GATEWAY DENIED.*modifyExistingTestFiles/i);
+
+        // 3. truncate and tee overwriting existing test file MUST be blocked
+        const truncateRes = interceptShellCommand("truncate -s 0 tests/booking/cancel.test.ts", {
+          projectRoot: tempDir,
+        });
+        assert.equal(truncateRes.allowed, false);
+        assert.match(truncateRes.error, /GATEWAY DENIED.*modifyExistingTestFiles/i);
+
+        const teeRes = interceptShellCommand('echo "" | tee tests/booking/cancel.test.ts', {
+          projectRoot: tempDir,
+        });
+        assert.equal(teeRes.allowed, false);
+        assert.match(teeRes.error, /GATEWAY DENIED.*modifyExistingTestFiles/i);
+
+        // 4. Copying existing test to a BRAND-NEW test file MUST be allowed and pass agent:audit
+        const copyCmd =
+          process.platform === "win32"
+            ? "copy /y tests\\booking\\cancel.test.ts tests\\booking\\copy.test.ts"
+            : "cp tests/booking/cancel.test.ts tests/booking/copy.test.ts";
+        const cpNewRes = interceptShellCommand(copyCmd, { projectRoot: tempDir });
+        assert.equal(cpNewRes.allowed, true);
+        assert.equal(cpNewRes.exitCode, 0);
+        assert.equal(existsSync(join(tempDir, "tests", "booking", "copy.test.ts")), true);
+
+        const audit = auditAgentChanges(tempDir);
+        assert.equal(
+          audit.passed,
+          true,
+          `Expected copying into new test file to pass audit, got: ${audit.violations.join("; ")}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
