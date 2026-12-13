@@ -126,6 +126,112 @@ function parseTestEvents(events) {
 }
 
 /**
+ * Parses raw console output from common test runners (Node.js test runner spec/TAP,
+ * Vitest/Jest, Pest/PHPUnit, Pytest) into normalized test execution entries.
+ *
+ * @param {string} rawOutput
+ * @returns {Array<{ name: string, status: "passed"|"failed"|"skipped", duration: number }>}
+ */
+export function parseTestRunnerOutput(rawOutput) {
+  if (!rawOutput || typeof rawOutput !== "string") return [];
+
+  // First check if rawOutput is already JSON / NDJSON
+  const jsonParsed = parseTestReport(rawOutput);
+  if (jsonParsed.length > 0) return jsonParsed;
+
+  // Strip ANSI color escape sequences
+  const esc = String.fromCharCode(27);
+  const ansiRegex = new RegExp(`${esc}\\[[0-9;]*[a-zA-Z]`, "g");
+  const clean = rawOutput.replace(ansiRegex, "");
+  const lines = clean.split(/\r?\n/);
+
+  const results = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // 1. Node --test spec reporter, Vitest, Jest, Pest checkmarks: ✔ / ✓ / √ (pass) and ✖ / × / ⨯ / ✗ (fail)
+    const specPassMatch = line.match(
+      /^(?:✔|✓|√)\s+(.+?)(?:\s+\((\d+(?:\.\d+)?)\s*ms\)|\s+(\d+(?:\.\d+)?)s)?$/,
+    );
+    if (specPassMatch) {
+      const name = specPassMatch[1].trim();
+      const duration = specPassMatch[2]
+        ? parseFloat(specPassMatch[2])
+        : specPassMatch[3]
+          ? parseFloat(specPassMatch[3]) * 1000
+          : 0;
+      if (name && !/^\d+\s+passed/i.test(name)) {
+        results.push({ name, status: "passed", duration });
+      }
+      continue;
+    }
+
+    const specFailMatch = line.match(
+      /^(?:✖|×|⨯|✗)\s+(.+?)(?:\s+\((\d+(?:\.\d+)?)\s*ms\)|\s+(\d+(?:\.\d+)?)s)?$/,
+    );
+    if (specFailMatch) {
+      const name = specFailMatch[1].trim();
+      const duration = specFailMatch[2]
+        ? parseFloat(specFailMatch[2])
+        : specFailMatch[3]
+          ? parseFloat(specFailMatch[3]) * 1000
+          : 0;
+      if (name && !/^failing tests:?$/i.test(name)) {
+        results.push({ name, status: "failed", duration });
+      }
+      continue;
+    }
+
+    // 2. TAP format: "ok 1 - test name" / "not ok 2 - test name"
+    const tapMatch = line.match(/^(not\s+)?ok\s+\d+\s+-\s+(.+)$/i);
+    if (tapMatch) {
+      results.push({
+        name: tapMatch[2].trim(),
+        status: tapMatch[1] ? "failed" : "passed",
+        duration: 0,
+      });
+      continue;
+    }
+
+    // 3. Pytest verbose format: "tests/test_x.py::test_1_1 PASSED"
+    const pytestMatch = line.match(/^(\S+::\S+)\s+(PASSED|FAILED|SKIPPED)\b/);
+    if (pytestMatch) {
+      const st = pytestMatch[2].toLowerCase();
+      results.push({
+        name: pytestMatch[1],
+        status: st === "passed" ? "passed" : st === "failed" ? "failed" : "skipped",
+        duration: 0,
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Persists normalized test execution results to .governance/evidence/test-results.json
+ * so traceability matrix verification can promote bound criteria to TESTED/PASSED.
+ *
+ * @param {Array<{ name: string, status: string, duration?: number }>} tests
+ * @param {string} [projectRoot]
+ * @param {object} [meta]
+ * @returns {string} Path to written test-results.json
+ */
+export function saveExecutionTestReport(tests, projectRoot = process.cwd(), meta = {}) {
+  const evidenceDir = getEvidenceDir(projectRoot);
+  const reportPath = resolve(evidenceDir, "test-results.json");
+  const payload = {
+    version: "1.0.0",
+    timestamp: new Date().toISOString(),
+    ...meta,
+    tests: Array.isArray(tests) ? tests : [],
+  };
+  writeFileSync(reportPath, JSON.stringify(payload, null, 2), "utf8");
+  return reportPath;
+}
+
+/**
  * Loads test execution results from .governance/evidence/test-results.json or custom path.
  * @param {string} [projectRoot]
  * @param {string} [customPath]

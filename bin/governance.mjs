@@ -39,8 +39,14 @@ import {
   loadLatestVerdict,
   formatVerdictTerminal,
   signVerdict,
+  verifyVerdictIntegrity,
 } from "../scripts/verdict-engine.mjs";
-import { buildTraceabilityMatrix, formatTraceabilityTerminal } from "../scripts/traceability.mjs";
+import {
+  buildTraceabilityMatrix,
+  formatTraceabilityTerminal,
+  parseTestRunnerOutput,
+  saveExecutionTestReport,
+} from "../scripts/traceability.mjs";
 import {
   auditAgentChanges,
   formatAgentAuditTerminal,
@@ -458,15 +464,28 @@ const COMMANDS = {
       // 8. Automated Test Suite Execution across all stacks
       let anyTestRun = false;
       let lastTestGate = null;
+      const capturedTests = [];
       for (const st of stacks) {
         if (st.testCmd) {
           anyTestRun = true;
           console.log(`\n[STAGE 8/9] Executing Automated Test Suite (${st.name})...`);
-          const res = runStage(`Test Suite (${st.name})`, st.testCmd.cmd, st.testCmd.args, process.cwd());
+          const res = runStage(`Test Suite (${st.name})`, st.testCmd.cmd, st.testCmd.args, process.cwd(), {
+            captureOutput: true,
+          });
+          const rawCombined = `${res.stdout || ""}\n${res.stderr || ""}`;
+          const parsedStackTests = parseTestRunnerOutput(rawCombined);
+          if (parsedStackTests.length > 0) {
+            capturedTests.push(...parsedStackTests);
+          }
           const g = evaluateGate("test_suite", res, policy);
           lastTestGate = g;
           if (!g.passed && g.blocking) failed = true;
         }
+      }
+      if (anyTestRun) {
+        saveExecutionTestReport(capturedTests, process.cwd(), {
+          stacks: stacks.filter((s) => s.testCmd).map((s) => s.name),
+        });
       }
       if (!anyTestRun) {
         const missingDetails = stacks
@@ -561,6 +580,9 @@ const COMMANDS = {
     action: () => {
       const v = loadLatestVerdict(process.cwd());
       console.log(formatVerdictTerminal(v));
+      if (v?.integrity?.tampered) {
+        process.exit(1);
+      }
     },
   },
   "evidence:sign": {
@@ -578,6 +600,48 @@ const COMMANDS = {
         console.error(`[FAIL] Evidence signing failed: ${res.error}`);
         process.exit(1);
       }
+    },
+  },
+  "evidence:verify": {
+    description:
+      "Verify SHA-256 content digest, semantic consistency, and detached GPG signature of verdict.json: governance evidence:verify [--strict]",
+    action: () => {
+      const requireSignature = args.includes("--strict") || args.includes("--require-signature");
+      const res = verifyVerdictIntegrity(process.cwd());
+
+      console.log(`\n================================================================`);
+      console.log(`   GOVERNANCE EVIDENCE VERIFICATION`);
+      console.log(`================================================================`);
+      console.log(`Evidence File:       .governance/evidence/verdict.json`);
+      console.log(
+        `Content Digest:      ${res.digestValid ? "[PASS] Intact (SHA-256 matched)" : "[FAIL] TAMPERED / MISMATCH"}`,
+      );
+      console.log(
+        `Semantic Integrity:  ${res.consistentVerdict ? "[PASS] Consistent with gate outcomes" : "[FAIL] INCONSISTENT"}`,
+      );
+      if (res.signatureVerified) {
+        console.log(`Detached GPG Sig:    [PASS] Verified (key: ${res.signerKey})`);
+      } else if (res.signaturePresent) {
+        console.log(`Detached GPG Sig:    [FAIL] Invalid (${res.signatureError || "verification failed"})`);
+      } else if (requireSignature) {
+        console.log(`Detached GPG Sig:    [FAIL] Missing detached signature (required in strict mode)`);
+      } else {
+        console.log(`Detached GPG Sig:    [INFO] Not signed (run 'governance evidence:sign' to attest)`);
+      }
+
+      if (res.violations.length > 0) {
+        console.log(`----------------------------------------------------------------`);
+        for (const v of res.violations) {
+          console.error(`[FAIL] ${v}`);
+        }
+      }
+      console.log(`================================================================\n`);
+
+      const passed = res.valid && (!requireSignature || res.signatureVerified);
+      if (!passed) {
+        process.exit(1);
+      }
+      console.log(`[PASS] Evidence verification passed.`);
     },
   },
   trace: {
@@ -934,7 +998,19 @@ ${Object.entries(COMMANDS)
 Verification & Engineering Gates:
 ${Object.entries(COMMANDS)
   .filter(([cmd]) =>
-    ["check", "audit:git", "audit:design", "secrets", "deps", "map", "context"].includes(cmd),
+    [
+      "check",
+      "verdict",
+      "evidence:sign",
+      "evidence:verify",
+      "trace",
+      "audit:git",
+      "audit:design",
+      "secrets",
+      "deps",
+      "map",
+      "context",
+    ].includes(cmd),
   )
   .map(([name, meta]) => `   ${name.padEnd(16)} ${meta.description}`)
   .join("\n")}

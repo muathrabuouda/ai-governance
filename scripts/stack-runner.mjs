@@ -211,16 +211,24 @@ export function detectStack(projectRoot = process.cwd()) {
  * @param {string} cmd
  * @param {string[]} args
  * @param {string} cwd
- * @returns {{ passed: boolean, status: string, message: string }}
+ * @param {{ captureOutput?: boolean }} [options]
+ * @returns {{ passed: boolean, status: string, message: string, stdout?: string, stderr?: string }}
  */
-export function runStage(stageName, cmd, args, cwd = process.cwd()) {
+export function runStage(stageName, cmd, args, cwd = process.cwd(), options = {}) {
   console.log(`\n[STAGE] ${stageName}...`);
+  const captureOutput = Boolean(options.captureOutput);
   try {
     const result = spawnSync(cmd, args, {
       cwd,
-      stdio: "inherit",
+      stdio: captureOutput ? ["inherit", "pipe", "pipe"] : "inherit",
+      encoding: captureOutput ? "utf8" : undefined,
       shell: process.platform === "win32",
     });
+
+    if (captureOutput) {
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+    }
 
     if (result.error) {
       if (result.error.code === "ENOENT") {
@@ -229,6 +237,8 @@ export function runStage(stageName, cmd, args, cwd = process.cwd()) {
           passed: false,
           status: GateStatus.NOT_CONFIGURED,
           message: `${cmd} not found in system PATH`,
+          stdout: result.stdout || "",
+          stderr: result.stderr || "",
         };
       }
       throw result.error;
@@ -241,6 +251,8 @@ export function runStage(stageName, cmd, args, cwd = process.cwd()) {
         passed: true,
         status: GateStatus.PASSED,
         message: `${stageName} passed`,
+        stdout: result.stdout || "",
+        stderr: result.stderr || "",
       };
     } else {
       console.error(`   [FAIL] ${stageName} failed (exit code: ${result.status})`);
@@ -248,6 +260,8 @@ export function runStage(stageName, cmd, args, cwd = process.cwd()) {
         passed: false,
         status: GateStatus.FAILED,
         message: `${stageName} failed (exit code: ${result.status})`,
+        stdout: result.stdout || "",
+        stderr: result.stderr || "",
       };
     }
   } catch (err) {
@@ -256,6 +270,8 @@ export function runStage(stageName, cmd, args, cwd = process.cwd()) {
       passed: false,
       status: GateStatus.FAILED,
       message: `${stageName} error: ${err.message}`,
+      stdout: "",
+      stderr: "",
     };
   }
 }

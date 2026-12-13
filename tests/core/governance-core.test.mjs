@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,9 +41,17 @@ import {
   generateVerdict,
   getGateBadge,
   loadLatestVerdict,
+  formatVerdictTerminal,
   verifyEvidenceSignature,
+  verifyVerdictIntegrity,
 } from "../../scripts/verdict-engine.mjs";
-import { buildTraceabilityMatrix, parseTestReport, CriteriaLifecycle } from "../../scripts/traceability.mjs";
+import {
+  buildTraceabilityMatrix,
+  parseTestReport,
+  parseTestRunnerOutput,
+  saveExecutionTestReport,
+  CriteriaLifecycle,
+} from "../../scripts/traceability.mjs";
 import {
   canAgentExecuteAction,
   initAgentContract,
@@ -1623,6 +1631,131 @@ test("Story 1 [AC-1.2] invalid actor denied", () => {});
           findings.some((f) => /\.env\.example/i.test(f)),
           false,
         );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("verifyVerdictIntegrity and governance verdict/evidence:verify reject hand-edited verdict.json", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-verdict-tamper-"));
+      try {
+        generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "secret_scan",
+                name: "Secret Scanning",
+                required: true,
+                status: GateStatus.FAILED,
+                passed: false,
+                blocking: true,
+                message: "Stripe secret key detected",
+              },
+            ],
+            policy: { profile: "standard", fail_on_warning: false },
+            stacks: [],
+            startTime: Date.now() - 20,
+          },
+          tempDir,
+        );
+
+        // 1. Intact REJECTED verdict passes integrity check
+        const intactCheck = verifyVerdictIntegrity(tempDir);
+        assert.equal(intactCheck.valid, true);
+        assert.equal(intactCheck.tampered, false);
+        assert.equal(intactCheck.digestValid, true);
+        assert.equal(intactCheck.consistentVerdict, true);
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const cliIntact = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(cliIntact.status, 0);
+
+        // 2. Attack simulation: hand-edit REJECTED -> APPROVED in verdict.json
+        const verdictPath = join(tempDir, ".governance", "evidence", "verdict.json");
+        const raw = readFileSync(verdictPath, "utf8");
+        writeFileSync(verdictPath, raw.replace('"verdict": "REJECTED"', '"verdict": "APPROVED"'), "utf8");
+
+        const tamperedCheck = verifyVerdictIntegrity(tempDir);
+        assert.equal(tamperedCheck.valid, false);
+        assert.equal(tamperedCheck.tampered, true);
+        assert.equal(tamperedCheck.digestValid, false);
+        assert.equal(tamperedCheck.consistentVerdict, false);
+
+        const loaded = loadLatestVerdict(tempDir);
+        assert.equal(loaded.integrity.tampered, true);
+        const terminalText = formatVerdictTerminal(loaded);
+        assert.match(terminalText, /TAMPERED \/ INVALID/);
+
+        // 3. CLI commands both reject tampered verdict with non-zero exit code
+        const cliTamperedVerify = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(cliTamperedVerify.status, 1);
+
+        const cliTamperedVerdict = spawnSync(process.execPath, [cliBin, "verdict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(cliTamperedVerdict.status, 1);
+        assert.match(cliTamperedVerdict.stdout, /TAMPERED \/ INVALID/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("parseTestRunnerOutput and saveExecutionTestReport promote bound criteria to PASSED", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-trace-passed-"));
+      try {
+        const docsDir = join(tempDir, "docs", "foundation");
+        const testsDir = join(tempDir, "tests");
+        mkdirSync(docsDir, { recursive: true });
+        mkdirSync(testsDir, { recursive: true });
+
+        writeFileSync(
+          join(docsDir, "02-spec.md"),
+          `# Specification
+### Story 1: Checkout
+| ID  | Given | When | Then |
+| :-- | :--- | :--- | :--- |
+| 1.1 | Cart ready | User pays | Payment succeeds |
+| 1.2 | Invalid card | User pays | Payment rejected |
+| 1.3 | Receipt requested | User downloads | PDF generated |
+`,
+          "utf8",
+        );
+
+        writeFileSync(
+          join(testsDir, "story-1.test.mjs"),
+          `// @story 1
+test("1.1 payment succeeds", () => {});
+test("1.2 payment rejected", () => {});
+test("1.3 pdf generated", () => {});
+`,
+          "utf8",
+        );
+
+        const sampleOutput = [
+          "▶ Story 1 Checkout",
+          "  ✔ 1.1 payment succeeds (2.4ms)",
+          "  ✔ 1.2 payment rejected (1.8ms)",
+          "  ✔ 1.3 pdf generated (3.1ms)",
+          "✔ Story 1 Checkout (8.2ms)",
+        ].join("\n");
+
+        const parsed = parseTestRunnerOutput(sampleOutput);
+        assert.equal(parsed.length, 4);
+        saveExecutionTestReport(parsed, tempDir, { stacks: ["Node.js / TypeScript"] });
+
+        const matrix = buildTraceabilityMatrix(tempDir);
+        const s1 = matrix["1"];
+        assert.ok(s1);
+        assert.deepEqual(s1.criteriaTraceability.passedCriteria, ["1.1", "1.2", "1.3"]);
+        assert.equal(s1.criteriaTraceability.lifecycleCoveragePercent, 100);
+        assert.equal(s1.criteriaTraceability.fullyVerified, true);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
