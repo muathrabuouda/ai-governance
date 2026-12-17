@@ -1,5 +1,5 @@
 # ==============================================================================
-# AUTOMATED [QA] ISSUE FIX WORKFLOW (GEMINI CLI -> DIRECT PUSH TO MAIN)
+# AUTOMATED [QA] ISSUE FIX WORKFLOW (CLAUDE CODE CLI -> DIRECT PUSH TO MAIN)
 #
 # Triggers immediately when an authorized maintainer opens (or labels) a [QA] issue.
 # Security & Quality Invariants:
@@ -10,12 +10,12 @@
 # 5. Never closes the issue; posts the fix commit SHA for QA re-verification.
 #
 # Required Repository Secrets:
-# - GEMINI_API_KEY (Required): Google Gemini API key for @google/gemini-cli
+# - ANTHROPIC_API_KEY (Required): Anthropic API key for @anthropic-ai/claude-code
 # - GPG_PRIVATE_KEY (Optional): Armored GPG private key for signed commits/tags
 # - GPG_PASSPHRASE (Optional): Passphrase for GPG_PRIVATE_KEY if protected
 # ==============================================================================
 
-name: QA Auto-Fix (Gemini)
+name: QA Auto-Fix (Claude)
 
 on:
   issues:
@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   auto-fix:
-    name: Auto-Fix [QA] Issue with Gemini CLI
+    name: Auto-Fix [QA] Issue with Claude Code CLI
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -60,10 +60,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Project Dependencies & Gemini CLI
+      - name: Install Project Dependencies & Claude Code CLI
         run: |
           npm ci
-          npm install -g @google/gemini-cli
+          npm install -g @anthropic-ai/claude-code
 
       - name: Resolve Target Issue Metadata
         id: issue
@@ -103,7 +103,7 @@ jobs:
           GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          git config user.name "Muath R Abu Ouda (Gemini QA Bot)"
+          git config user.name "Muath R Abu Ouda (Claude QA Bot)"
           git config user.email "muathrabuouda@hotmail.com"
           if [ -n "$GPG_KEY" ]; then
             echo "$GPG_KEY" | gpg --batch --import
@@ -111,6 +111,18 @@ jobs:
             FINGERPRINT=$(gpg --list-secret-keys --with-colons | grep fpr | head -1 | cut -d':' -f10)
             if [ -n "$FINGERPRINT" ]; then
               echo "${FINGERPRINT}:6:" | gpg --import-ownertrust
+            fi
+            if [ -n "$PASSPHRASE" ]; then
+              mkdir -p ~/.gnupg
+              chmod 700 ~/.gnupg
+              echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
+              gpgconf --kill gpg-agent || true
+              cat << 'EOF' > /tmp/gpg-wrapper.sh
+#!/usr/bin/env bash
+exec gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" "$@"
+EOF
+              chmod +x /tmp/gpg-wrapper.sh
+              git config --global gpg.program /tmp/gpg-wrapper.sh
             fi
             git config --global user.signingkey "$KEY_ID"
             git config --global commit.gpgsign true
@@ -120,12 +132,12 @@ jobs:
             echo "[INFO] GPG_PRIVATE_KEY not configured; commits will be unsigned."
           fi
 
-      - name: Run Gemini CLI to Reproduce, Fix, and Add Core Tests
+      - name: Run Claude Code CLI to Reproduce, Fix, and Add Core Tests
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "[FAIL] GEMINI_API_KEY secret is not configured."
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "[FAIL] ANTHROPIC_API_KEY secret is not configured."
             exit 1
           fi
 
@@ -151,10 +163,10 @@ jobs:
               `   - Line 3+ (body): 2-4 concise bullet points explaining the root cause, the fix applied, and tests added.`,
               `7. Do NOT run git commit or git push — the workflow handles verification, versioning, and pushing.`,
             ].join("\n");
-            fs.writeFileSync("/tmp/gemini-prompt.txt", prompt, "utf8");
+            fs.writeFileSync("/tmp/claude-prompt.txt", prompt, "utf8");
           '
 
-          gemini --yolo --prompt "$(cat /tmp/gemini-prompt.txt)"
+          claude -p "$(cat /tmp/claude-prompt.txt)" --dangerously-skip-permissions
 
       - name: Enforce Protected Boundaries & Full Verification Gates
         id: verify
@@ -186,6 +198,7 @@ jobs:
         id: push
         env:
           ISSUE_NUM: ${{ steps.issue.outputs.number }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           # 1. Validate / prepare descriptive Conventional Commit message from /tmp/qa-commit-msg.txt
           node -e '
