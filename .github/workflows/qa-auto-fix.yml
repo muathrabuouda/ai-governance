@@ -1,0 +1,242 @@
+# ==============================================================================
+# AUTOMATED [QA] ISSUE FIX WORKFLOW (GEMINI CLI -> DIRECT PUSH TO MAIN)
+#
+# Triggers immediately when an authorized maintainer opens (or labels) a [QA] issue.
+# Security & Quality Invariants:
+# 1. Restricted strictly to authorized issue authors (muathrabuouda).
+# 2. Issue title/body passed via environment variables (no shell interpolation injection).
+# 3. Blocks modifications to protected governance files (.governance/, .github/workflows/).
+# 4. Enforces format, lint, typecheck, unit tests, and secret scanning BEFORE pushing.
+# 5. Never closes the issue; posts the fix commit SHA for QA re-verification.
+#
+# Required Repository Secrets:
+# - GEMINI_API_KEY (Required): Google Gemini API key for @google/gemini-cli
+# - GPG_PRIVATE_KEY (Optional): Armored GPG private key for signed commits/tags
+# - GPG_PASSPHRASE (Optional): Passphrase for GPG_PRIVATE_KEY if protected
+# ==============================================================================
+
+name: QA Auto-Fix (Gemini)
+
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Open [QA] issue number to fix"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: qa-auto-fix-main
+  cancel-in-progress: false
+
+jobs:
+  auto-fix:
+    name: Auto-Fix [QA] Issue with Gemini CLI
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        startsWith(github.event.issue.title, '[QA]') &&
+        github.event.issue.user.login == 'muathrabuouda' &&
+        (github.event.action == 'opened' || github.event.label.name == 'auto-fix')
+      )
+
+    steps:
+      - name: Checkout Repository (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Project Dependencies & Gemini CLI
+        run: |
+          npm ci
+          npm install -g @google/gemini-cli
+
+      - name: Resolve Target Issue Metadata
+        id: issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          ISSUE_NUM="$EVENT_ISSUE_NUMBER"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ISSUE_NUM="$INPUT_ISSUE_NUMBER"
+          fi
+
+          gh issue view "$ISSUE_NUM" --json number,title,body,author,state > /tmp/qa-issue.json
+          node -e '
+            const fs = require("fs");
+            const issue = JSON.parse(fs.readFileSync("/tmp/qa-issue.json", "utf8"));
+            if (issue.state !== "OPEN") {
+              console.error(`[FAIL] Issue #${issue.number} is not OPEN (state: ${issue.state}).`);
+              process.exit(1);
+            }
+            if (!String(issue.title || "").startsWith("[QA]")) {
+              console.error(`[FAIL] Issue #${issue.number} title does not start with [QA].`);
+              process.exit(1);
+            }
+            if (issue.author?.login !== "muathrabuouda") {
+              console.error(`[FAIL] Unauthorized issue author: ${issue.author?.login}`);
+              process.exit(1);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `number=${issue.number}\n`);
+            console.log(`[PASS] Verified authorized [QA] issue #${issue.number}: ${issue.title}`);
+          '
+
+      - name: Configure Git Identity & Optional GPG Signing
+        env:
+          GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          git config user.name "Muath R Abu Ouda (Gemini QA Bot)"
+          git config user.email "muathrabuouda@hotmail.com"
+          if [ -n "$GPG_KEY" ]; then
+            echo "$GPG_KEY" | gpg --batch --import
+            KEY_ID=$(gpg --list-secret-keys --keyid-format=long | grep sec | head -1 | awk '{print $2}' | cut -d'/' -f2)
+            FINGERPRINT=$(gpg --list-secret-keys --with-colons | grep fpr | head -1 | cut -d':' -f10)
+            if [ -n "$FINGERPRINT" ]; then
+              echo "${FINGERPRINT}:6:" | gpg --import-ownertrust
+            fi
+            git config --global user.signingkey "$KEY_ID"
+            git config --global commit.gpgsign true
+            echo "[PASS] GPG signing configured: $KEY_ID"
+          else
+            git config --global commit.gpgsign false
+            echo "[INFO] GPG_PRIVATE_KEY not configured; commits will be unsigned."
+          fi
+
+      - name: Run Gemini CLI to Reproduce, Fix, and Add Core Tests
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "[FAIL] GEMINI_API_KEY secret is not configured."
+            exit 1
+          fi
+
+          node -e '
+            const fs = require("fs");
+            const issue = JSON.parse(fs.readFileSync("/tmp/qa-issue.json", "utf8"));
+            const prompt = [
+              `You are fixing GitHub issue #${issue.number} in repository muathrabuouda/ai-governance.`,
+              `Title: ${issue.title}`,
+              ``,
+              `Issue Description:`,
+              issue.body || "(no body)",
+              ``,
+              `Requirements:`,
+              `1. Reproduce the issue locally and fix the root cause (not only the symptom).`,
+              `2. Keep all existing behavior that must stay working.`,
+              `3. Add or update core tests in tests/core/governance-core.test.mjs covering all acceptance criteria.`,
+              `4. Do NOT modify files inside .governance/ or .github/workflows/.`,
+              `5. Use English comments and DocBlocks only; zero emojis.`,
+              `6. Do NOT run git commit or git push — the workflow handles verification, versioning, and pushing.`,
+            ].join("\n");
+            fs.writeFileSync("/tmp/gemini-prompt.txt", prompt, "utf8");
+          '
+
+          gemini --yolo --prompt "$(cat /tmp/gemini-prompt.txt)"
+
+      - name: Enforce Protected Boundaries & Full Verification Gates
+        id: verify
+        run: |
+          # Reject any modifications to protected governance or workflow paths
+          PROTECTED_DIFF=$(git diff --name-only | grep -E '^(\.governance/|\.github/workflows/|LICENSE)' || true)
+          if [ -n "$PROTECTED_DIFF" ]; then
+            echo "[FAIL] Agent attempted to modify protected files:"
+            echo "$PROTECTED_DIFF"
+            exit 1
+          fi
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "[WARN] No file changes were produced by Gemini CLI."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          npx prettier --write .
+          npm run format
+          npm run lint
+          npm run typecheck
+          npm test
+          node scripts/scan-secrets.mjs .
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit Fix, Bump Patch Version, and Push to main
+        if: steps.verify.outputs.changed == 'true'
+        id: push
+        env:
+          ISSUE_NUM: ${{ steps.issue.outputs.number }}
+        run: |
+          # 1. Commit the issue fix
+          git add -A
+          git commit -m "fix(qa): resolve QA issue #${ISSUE_NUM}"
+
+          # 2. Bump strict SemVer 2.0.0 patch in package.json and prepend CHANGELOG.md entry
+          node -e '
+            const fs = require("fs");
+            const issue = JSON.parse(fs.readFileSync("/tmp/qa-issue.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const [maj, min, pat] = pkg.version.split(".").map(Number);
+            const nextSemver = `${maj}.${min}.${pat + 1}`;
+            const nextTag = `v${maj}.${String(min).padStart(2, "0")}.${String(pat + 1).padStart(2, "0")}`;
+            pkg.version = nextSemver;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n", "utf8");
+
+            const today = new Date().toISOString().split("T")[0];
+            const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
+            const entry = `## [${nextTag}](https://github.com/muathrabuouda/ai-governance/releases/tag/${nextTag}) - ${today}\n\n### Fixed\n\n- ${issue.title.replace(/^\[QA\]\s*/, "")} (#${issue.number}).\n\n`;
+            const updated = changelog.replace(/(## \[v)/, entry + "$1");
+            fs.writeFileSync("CHANGELOG.md", updated, "utf8");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `semver=${nextSemver}\ntag=${nextTag}\n`);
+          '
+
+          NEXT_TAG=$(node -e 'const p=JSON.parse(require("fs").readFileSync("package.json","utf8")); const [a,b,c]=p.version.split("."); console.log(`v${a}.${b.padStart(2,"0")}.${c.padStart(2,"0")}`);')
+          npx prettier --write package.json CHANGELOG.md
+          npm run format
+          git add package.json CHANGELOG.md
+          git commit -m "chore(release): prepare ${NEXT_TAG} release notes and version sync"
+
+          COMMIT_SHA=$(git rev-parse --short HEAD)
+          echo "sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+
+          # Create tag (signed if GPG key configured, annotated otherwise)
+          if [ "$(git config --global commit.gpgsign)" = "true" ]; then
+            git tag -s "$NEXT_TAG" -m "Release $NEXT_TAG: resolve QA issue #${ISSUE_NUM}" HEAD
+          else
+            git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG: resolve QA issue #${ISSUE_NUM}" HEAD
+          fi
+
+          git push origin HEAD:main
+          git push origin "refs/tags/${NEXT_TAG}"
+
+      - name: Comment Fix Evidence on Issue (Leave Open for QA Verification)
+        if: always() && steps.issue.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ steps.issue.outputs.number }}
+          JOB_STATUS: ${{ job.status }}
+          CHANGED: ${{ steps.verify.outputs.changed }}
+          COMMIT_SHA: ${{ steps.push.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ] && [ "$CHANGED" = "true" ]; then
+            gh issue comment "$ISSUE_NUM" --body "Automated fix pushed to \`main\` (\`${COMMIT_SHA}\`). All gates (\`format\`, \`lint\`, \`typecheck\`, \`test\`, \`secrets\`) passed. Issue remains open for QA re-verification. ([Workflow Run](${RUN_URL}))"
+          elif [ "$JOB_STATUS" != "success" ]; then
+            gh issue comment "$ISSUE_NUM" --body "Automated QA fix failed verification and was NOT pushed to \`main\`. Inspect logs: ${RUN_URL}"
+          fi
