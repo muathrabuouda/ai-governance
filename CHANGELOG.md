@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.15](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.15) - 2026-12-17
+
+### Fixed
+
+- Rejected filler/stub tokens (`TBD`, `TODO`, `N/A`, `xxx`, etc.) per STRIDE row in `validateThreatModelFile()`, naming every unfilled row while accepting explicit `"Out of scope: <reason>"` entries (#2).
+- Prevented `governance trace` from reporting `Story [VERIFIED]` or `Threat Model: [PASS]` when a story's threat model is unfilled or invalid (#3).
+- Updated `governance check` to warn on unfilled/UNSET ADRs under `standard` profile and fail under `strict` profile, and updated `governance status` to display the UNSET ADR count (#4).
+
 ## [v1.02.14](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.14) - 2026-12-17
 
 ### Fixed
