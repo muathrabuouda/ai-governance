@@ -117,10 +117,7 @@ jobs:
               chmod 700 ~/.gnupg
               echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
               gpgconf --kill gpg-agent || true
-              cat << 'EOF' > /tmp/gpg-wrapper.sh
-#!/usr/bin/env bash
-exec gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" "$@"
-EOF
+              printf '%s\n' '#!/usr/bin/env bash' 'exec gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" "$@"' > /tmp/gpg-wrapper.sh
               chmod +x /tmp/gpg-wrapper.sh
               git config --global gpg.program /tmp/gpg-wrapper.sh
             fi
