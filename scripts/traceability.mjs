@@ -330,6 +330,20 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
   const state = loadGovernanceState(projectRoot);
   const docsRel = getGovernanceDocsRelDir(projectRoot);
   const threatDir = resolve(projectRoot, `${docsRel}/lifecycle/threat-model`);
+  const progressPath = resolve(projectRoot, `${docsRel}/lifecycle/progress.md`);
+
+  // Collect story numbers currently active in progress.md
+  const activeProgressStories = new Set();
+  if (existsSync(progressPath)) {
+    try {
+      const progressText = readFileSync(progressPath, "utf8");
+      for (const m of progressText.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
+        activeProgressStories.add(m[1]);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
 
   const codeFiles = scanFiles(projectRoot);
   const matrix = {};
@@ -349,9 +363,11 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const hasSpec = Boolean(blocks[storyNum]);
 
     const threatFile = resolve(threatDir, `story-${storyNum}.md`);
+    const threatFileExists = existsSync(threatFile);
     const threatValidation = validateThreatModelFile(threatFile, storyNum, docsRel);
     const hasThreatModel = threatValidation.ok;
     const threatModelReason = threatValidation.ok ? null : threatValidation.reason;
+    const threatModelRequired = threatFileExists || activeProgressStories.has(String(storyNum));
 
     const regexTags = [
       new RegExp(`@story\\s+${storyNum}\\b`, "i"),
@@ -488,8 +504,20 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
       if (failedCriteria.length > 0) {
         status = "VERIFICATION_FAILED";
       } else if (testExecutions.length > 0) {
-        if (criteriaCount > 0 && passedCriteria.length === criteriaCount && implementations.length > 0) {
+        if (
+          criteriaCount > 0 &&
+          passedCriteria.length === criteriaCount &&
+          implementations.length > 0 &&
+          (!threatModelRequired || hasThreatModel)
+        ) {
           status = "VERIFIED";
+        } else if (
+          criteriaCount > 0 &&
+          passedCriteria.length === criteriaCount &&
+          implementations.length > 0
+        ) {
+          // Tests passed, but a required/present threat model is invalid or unfilled
+          status = "PARTIALLY_VERIFIED";
         } else if (
           criteriaCount > 0 &&
           boundCriteria.length === criteriaCount &&

@@ -50,6 +50,7 @@ import {
 } from "../../scripts/verdict-engine.mjs";
 import {
   buildTraceabilityMatrix,
+  formatTraceabilityTerminal,
   parseTestReport,
   parseTestRunnerOutput,
   saveExecutionTestReport,
@@ -2320,6 +2321,84 @@ What we protect: Appointment cancellation integrity.
         const adrFilled = auditAdrFiles(tempDir);
         assert.equal(adrFilled.ok, true);
         assert.equal(adrFilled.warnings.length, 0);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("trace does not show [VERIFIED] or Threat Model [PASS] when threat model template is unfilled (#3)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-3-"));
+      try {
+        const docsDir = join(tempDir, "docs");
+        const foundationDir = join(docsDir, "foundation");
+        const lifecycleDir = join(docsDir, "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        const srcDir = join(tempDir, "src");
+        const testsDir = join(tempDir, "tests");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+        mkdirSync(srcDir, { recursive: true });
+        mkdirSync(testsDir, { recursive: true });
+
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel appointment\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Specification
+### Story 1: Cancel appointment
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Active booking | User cancels | Booking cancelled |
+`,
+          "utf8",
+        );
+        writeFileSync(join(srcDir, "story-1-cancel.ts"), "// Story 1 implementation\n", "utf8");
+        writeFileSync(join(testsDir, "story-1.test.ts"), 'test("Story 1 [AC-1.1] cancels booking", () => {});\n', "utf8");
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        const passingTests = [{ name: "Story 1 [AC-1.1] cancels booking", status: "passed", duration: 5 }];
+
+        // 1. Unfilled threat model template
+        const threatFile = join(threatDir, "story-1.md");
+        writeFileSync(
+          threatFile,
+          `# Threat model — story 1: Cancel appointment
+What we protect: {{PROTECTED_ASSETS_DESCRIPTION}}
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | {{SPOOFING_SCENARIO}} | {{SPOOFING_CONTROL}} | {{SPOOFING_CHECK}} |
+`,
+          "utf8",
+        );
+
+        assert.equal(verifyThreatModelCoverage(tempDir).ok, false);
+        const unfilledMatrix = buildTraceabilityMatrix(tempDir, { testResults: passingTests });
+        assert.equal(unfilledMatrix["1"].hasThreatModel, false);
+        assert.notEqual(unfilledMatrix["1"].status, "VERIFIED");
+
+        const unfilledOutput = formatTraceabilityTerminal(unfilledMatrix, "1");
+        assert.equal(unfilledOutput.includes("[VERIFIED]"), false);
+        assert.match(unfilledOutput, /Threat Model:\s+\[FAIL\]/);
+
+        // 2. Once threat model is properly filled, BOTH check and trace pass with [VERIFIED]
+        writeFileSync(
+          threatFile,
+          `# Threat model — story 1: Cancel appointment
+What we protect: Appointment ownership and cancellation audit log.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Foreign user cancels | Session owner check | story-1.test.ts |
+`,
+          "utf8",
+        );
+
+        assert.equal(verifyThreatModelCoverage(tempDir).ok, true);
+        const filledMatrix = buildTraceabilityMatrix(tempDir, { testResults: passingTests });
+        assert.equal(filledMatrix["1"].hasThreatModel, true);
+        assert.equal(filledMatrix["1"].status, "VERIFIED");
+
+        const filledOutput = formatTraceabilityTerminal(filledMatrix, "1");
+        assert.match(filledOutput, /Story 1 \[VERIFIED\]/);
+        assert.match(filledOutput, /Threat Model:\s+\[PASS\]/);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
