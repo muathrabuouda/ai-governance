@@ -5,6 +5,12 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.16](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.16) - 2026-12-17
+
+### Fixed
+
+- Rejected single-character, repeated-character, and trivial (< 3 letters) filler cells such as `"x"` in STRIDE threat model tables via `isStubOrTrivialCell()` while preserving explicit `"Out of scope: <reason>"` rows (#5).
+
 ## [v1.02.15](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.15) - 2026-12-17
 
 ### Fixed
