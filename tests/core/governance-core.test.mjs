@@ -2310,7 +2310,7 @@ What we protect: Appointment cancellation integrity.
         const adrUnfilled = auditAdrFiles(tempDir);
         assert.equal(adrUnfilled.ok, false);
         assert.equal(adrUnfilled.warnings.length, 1);
-        assert.match(adrUnfilled.warnings[0], /Status is UNSET/);
+        assert.match(adrUnfilled.warnings[0], /status UNSET/i);
 
         // 3. Once ADR is filled, auditAdrFiles passes cleanly
         writeFileSync(
@@ -2352,7 +2352,11 @@ What we protect: Appointment cancellation integrity.
           "utf8",
         );
         writeFileSync(join(srcDir, "story-1-cancel.ts"), "// Story 1 implementation\n", "utf8");
-        writeFileSync(join(testsDir, "story-1.test.ts"), 'test("Story 1 [AC-1.1] cancels booking", () => {});\n', "utf8");
+        writeFileSync(
+          join(testsDir, "story-1.test.ts"),
+          'test("Story 1 [AC-1.1] cancels booking", () => {});\n',
+          "utf8",
+        );
         assert.equal(approveSpec("Human Approver", {}, tempDir), true);
 
         const passingTests = [{ name: "Story 1 [AC-1.1] cancels booking", status: "passed", duration: 5 }];
@@ -2399,6 +2403,67 @@ What we protect: Appointment ownership and cancellation audit log.
         const filledOutput = formatTraceabilityTerminal(filledMatrix, "1");
         assert.match(filledOutput, /Story 1 \[VERIFIED\]/);
         assert.match(filledOutput, /Threat Model:\s+\[PASS\]/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("governance check warns on unfilled ADR in standard profile, fails in strict, and stays silent when filled (#4)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-4-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const adrDir = join(tempDir, "docs", "foundation", "adr");
+        mkdirSync(adrDir, { recursive: true });
+        writeFileSync(join(tempDir, "docs", "foundation", "02-spec.md"), "# Specification\n", "utf8");
+        writeFileSync(join(tempDir, "README.md"), "# Demo\n", "utf8");
+
+        // 1. Create an unfilled ADR template (Status: {{STATUS}})
+        const adrFile = join(adrDir, "0001-store-times-in-utc.md");
+        writeFileSync(
+          adrFile,
+          `# ADR-0001: Store appointment times in UTC\n\nStatus: {{STATUS}} · 2026-12-17 · Owner: {{OWNER}}\n\n## Decision\n{{DECISION_STATEMENT}}\n`,
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init demo with unfilled adr"', { cwd: tempDir });
+
+        // status reports UNSET count
+        const statusRes = spawnSync(process.execPath, [cliBin, "status"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.match(statusRes.stdout, /1 UNSET \/ unfilled/);
+
+        // standard profile warns on unfilled ADR (does not fail on ADR)
+        const stdRes = spawnSync(process.execPath, [cliBin, "check", "--profile=standard"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.match(stdRes.stderr + stdRes.stdout, /\[WARN\] Unfilled ADR:.*status UNSET/i);
+
+        // strict profile fails on unfilled ADR
+        const strictRes = spawnSync(process.execPath, [cliBin, "check", "--profile=strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.notEqual(strictRes.status, 0);
+        assert.match(strictRes.stderr + strictRes.stdout, /\[FAIL\] Unfilled ADR:.*status UNSET/i);
+
+        // 2. Fill ADR with Status: Accepted and real content -> no ADR warning or failure
+        writeFileSync(
+          adrFile,
+          `# ADR-0001: Store appointment times in UTC\n\nStatus: Accepted · 2026-12-17 · Owner: Engineer\n\n## Decision\nAll timestamps are stored in UTC ISO-8601.\n`,
+          "utf8",
+        );
+        const stdFilledRes = spawnSync(process.execPath, [cliBin, "check", "--profile=standard"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(/\[(WARN|FAIL)\] Unfilled ADR/i.test(stdFilledRes.stderr + stdFilledRes.stdout), false);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

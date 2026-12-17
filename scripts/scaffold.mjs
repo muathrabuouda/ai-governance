@@ -373,10 +373,27 @@ export function getStatus(targetDocsDir = getDocsDir()) {
 
   console.log(`[PASS] Documentation Suite: Initialized (${targetDocsDir})`);
 
-  // Count ADRs
+  // Count ADRs (including UNSET / unfilled templates)
   if (existsSync(adrDir)) {
     const adrs = readdirSync(adrDir).filter((f) => f.endsWith(".md"));
-    console.log(`[INFO] Architecture Decision Records: ${adrs.length} ADR(s) documented`);
+    let unsetCount = 0;
+    for (const file of adrs) {
+      try {
+        const content = readFileSync(resolve(adrDir, file), "utf8");
+        if (parseAdrStatus(content) === "UNSET" || /\{\{[A-Z0-9_]+\}\}/.test(content)) {
+          unsetCount++;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (unsetCount > 0) {
+      console.log(
+        `[WARN] Architecture Decision Records: ${adrs.length} ADR(s) documented (${unsetCount} UNSET / unfilled)`,
+      );
+    } else {
+      console.log(`[INFO] Architecture Decision Records: ${adrs.length} ADR(s) documented`);
+    }
   } else {
     console.log(`[INFO] Architecture Decision Records: 0 (Directory missing)`);
   }

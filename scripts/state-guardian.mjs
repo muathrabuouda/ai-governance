@@ -1494,39 +1494,47 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") 
   return { ok: true, reason: null };
 }
 
+const VALID_ADR_STATUS_REGEX = /^(?:proposed|accepted|superseded(?:\s+by\b.*)?|deprecated)$/i;
+
 /**
- * Audits ADR files in docs/foundation/adr/ for unset status or unfilled template placeholders.
- * Returns non-fatal warnings so governance check surfaces draft/unfilled ADRs clearly.
+ * Audits ADR files in docs/foundation/adr/ for unset/invalid status or unfilled template placeholders.
  *
  * @param {string} [projectRoot]
- * @returns {{ ok: boolean, warnings: string[], checked: number }}
+ * @returns {{ ok: boolean, warnings: string[], unsetCount: number, checked: number }}
  */
 export function auditAdrFiles(projectRoot = process.cwd()) {
   const docsRel = getGovernanceDocsRelDir(projectRoot);
   const adrDir = resolve(projectRoot, `${docsRel}/foundation/adr`);
   if (!existsSync(adrDir)) {
-    return { ok: true, warnings: [], checked: 0 };
+    return { ok: true, warnings: [], unsetCount: 0, checked: 0 };
   }
 
   const files = readdirSync(adrDir)
     .filter((f) => f.endsWith(".md"))
     .sort();
   const warnings = [];
+  let unsetCount = 0;
 
   for (const file of files) {
     const filePath = resolve(adrDir, file);
     try {
       const content = readFileSync(filePath, "utf8");
       const status = parseAdrStatus(content);
+      const isValidStatus = VALID_ADR_STATUS_REGEX.test(status);
       const placeholders = [...new Set(content.match(/\{\{[A-Z0-9_]+\}\}/g) || [])];
 
-      if (status === "UNSET" || placeholders.length > 0) {
+      if (!isValidStatus || placeholders.length > 0) {
+        if (status === "UNSET") unsetCount++;
         const details = [];
-        if (status === "UNSET") details.push("Status is UNSET");
-        if (placeholders.length > 0) {
-          details.push(`${placeholders.length} unfilled template placeholder(s)`);
+        if (status === "UNSET") {
+          details.push("status UNSET");
+        } else if (!isValidStatus) {
+          details.push(`invalid status "${status}" (expected Proposed, Accepted, Superseded, or Deprecated)`);
         }
-        warnings.push(`${docsRel}/foundation/adr/${file}: ${details.join(" and ")}`);
+        if (placeholders.length > 0) {
+          details.push(`${placeholders.length} unfilled placeholder(s)`);
+        }
+        warnings.push(`${docsRel}/foundation/adr/${file} has ${details.join(" and ")}`);
       }
     } catch {
       // Non-fatal unreadable ADR
@@ -1536,6 +1544,7 @@ export function auditAdrFiles(projectRoot = process.cwd()) {
   return {
     ok: warnings.length === 0,
     warnings,
+    unsetCount,
     checked: files.length,
   };
 }

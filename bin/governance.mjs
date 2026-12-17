@@ -297,11 +297,28 @@ const COMMANDS = {
         if (g2.blocking) failed = true;
       }
 
-      // Advisory ADR check: warn if any ADR still has UNSET status or unfilled template placeholders
+      // ADR completeness check: warn on standard/lenient, fail on strict
       const adrAudit = auditAdrFiles(process.cwd());
       if (!adrAudit.ok) {
+        const isStrictProfile = policy.profile === "strict" || Boolean(policy.fail_on_warning);
         for (const w of adrAudit.warnings) {
-          console.warn(`   [WARN] Unfilled ADR: ${w}`);
+          if (isStrictProfile) {
+            console.error(`   [FAIL] Unfilled ADR: ${w}`);
+          } else {
+            console.warn(`   [WARN] Unfilled ADR: ${w}`);
+          }
+        }
+        gateResults.push({
+          key: "adr_completeness",
+          name: "ADR Completeness",
+          required: isStrictProfile,
+          status: isStrictProfile ? GateStatus.FAILED : GateStatus.REQUIRES_REVIEW,
+          passed: !isStrictProfile,
+          blocking: isStrictProfile,
+          message: adrAudit.warnings.join("; "),
+        });
+        if (isStrictProfile) {
+          failed = true;
         }
       }
 
