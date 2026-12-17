@@ -1435,7 +1435,63 @@ export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
 
     if (!existsSync(threatFile)) {
       violations.push(
-        `Story ${storyNum} is active in progress.md but missing a STRIDE Threat Model at docs/lifecycle/threat-model/story-${storyNum}.md`,
+        `Story ${storyNum} is active in progress.md but missing a STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md`,
+      );
+      continue;
+    }
+
+    // Validate that the threat model file is genuinely populated (not empty or an unfilled template)
+    let threatContent = "";
+    try {
+      threatContent = readFileSync(threatFile, "utf8").trim();
+    } catch {
+      violations.push(
+        `Story ${storyNum}: Unable to read STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md`,
+      );
+      continue;
+    }
+
+    if (threatContent.length === 0) {
+      violations.push(
+        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md is empty. Fill out the threat analysis before proceeding.`,
+      );
+      continue;
+    }
+
+    const unfilledPlaceholders = [...new Set(threatContent.match(/\{\{[A-Z0-9_]+\}\}/g) || [])];
+    if (unfilledPlaceholders.length > 0) {
+      const preview = unfilledPlaceholders.slice(0, 4).join(", ");
+      violations.push(
+        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md still contains ${unfilledPlaceholders.length} unfilled template placeholder(s) (${preview}). Complete the template before verification.`,
+      );
+      continue;
+    }
+
+    // Verify substantive STRIDE analysis (populated Markdown table rows or explicit STRIDE sections)
+    const tableDataRows = threatContent
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("|"))
+      .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
+      .filter((l) => !/^\|\s*Threat\s*\(STRIDE\)/i.test(l))
+      .filter((l) => {
+        const cells = l
+          .split("|")
+          .slice(1, -1)
+          .map((c) => c.trim());
+        const populatedCells = cells.filter((c) => c.length > 0 && !/^-+$/.test(c));
+        return populatedCells.length >= 2;
+      });
+
+    const strideKeywordCount = (
+      threatContent.match(
+        /\b(?:Spoofing|Tampering|Repudiation|Information disclosure|Denial of service|Elevation of privilege|STRIDE)\b/gi,
+      ) || []
+    ).length;
+
+    if (tableDataRows.length === 0 && (strideKeywordCount < 2 || threatContent.length < 120)) {
+      violations.push(
+        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md lacks substantive STRIDE threat analysis.`,
       );
     }
   }

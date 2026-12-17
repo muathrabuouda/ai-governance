@@ -298,6 +298,24 @@ export function addAdr(title, targetDocsDir = getDocsDir()) {
 }
 
 /**
+ * Extracts the ADR status from Markdown content.
+ * Returns "UNSET" when the status field is missing, blank, or still an unfilled template placeholder ({{STATUS}}).
+ *
+ * @param {string} content
+ * @returns {string}
+ */
+export function parseAdrStatus(content) {
+  if (!content || typeof content !== "string") return "UNSET";
+  const match = content.match(/^\s*(?:\*\*)?Status(?:\*\*)?\s*:\s*([^\n·|]+)/im);
+  if (!match) return "UNSET";
+  const raw = match[1].replace(/\*\*/g, "").trim();
+  if (!raw || /\{\{[^}]+\}\}/.test(raw)) {
+    return "UNSET";
+  }
+  return raw;
+}
+
+/**
  * Lists all Architecture Decision Records in the target project.
  * @param {string} [targetDocsDir]
  */
@@ -322,10 +340,9 @@ export function listAdrs(targetDocsDir = getDocsDir()) {
     const filePath = resolve(adrDir, file);
     const content = readFileSync(filePath, "utf8");
     const titleMatch = content.match(/^#\s+(.+)$/m);
-    const statusMatch = content.match(/Status[:\s]+(\w+)/i) || content.match(/\*\*Status\*\*:\s*([^\n]+)/i);
 
     const title = titleMatch ? titleMatch[1] : file;
-    const status = statusMatch ? statusMatch[1].trim() : "Accepted";
+    const status = parseAdrStatus(content);
     console.log(`  - [${status.toUpperCase()}] ${file} — ${title}`);
   }
   console.log(`\nTotal: ${files.length} record(s)\n`);

@@ -34,7 +34,9 @@ import {
   saveGovernanceState,
   verifyAuditChain,
   verifyCriteriaIntegrity,
+  verifyThreatModelCoverage,
 } from "../../scripts/state-guardian.mjs";
+import { parseAdrStatus } from "../../scripts/scaffold.mjs";
 
 import { detectStacks, isExecutableAvailable } from "../../scripts/stack-runner.mjs";
 import {
@@ -2141,6 +2143,86 @@ test("1.3 pdf generated", () => {});
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+
+    test("verifyThreatModelCoverage rejects empty or unfilled templates and accepts filled STRIDE models", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-threat-content-"));
+      try {
+        const lifecycleDir = join(tempDir, "docs", "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        mkdirSync(threatDir, { recursive: true });
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Checkout\n", "utf8");
+
+        const threatFile = join(threatDir, "story-1.md");
+
+        // 1. Empty threat model file MUST fail
+        writeFileSync(threatFile, "   \n", "utf8");
+        const emptyRes = verifyThreatModelCoverage(tempDir);
+        assert.equal(emptyRes.ok, false);
+        assert.ok(emptyRes.violations.some((v) => /is empty/i.test(v)));
+
+        // 2. Unfilled scaffolded template with {{...}} placeholders MUST fail
+        writeFileSync(
+          threatFile,
+          `# Threat model — story 1: Checkout
+What we protect: {{PROTECTED_ASSETS_DESCRIPTION}}
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | {{SPOOFING_SCENARIO}} | {{SPOOFING_CONTROL}} | {{SPOOFING_CHECK}} |
+`,
+          "utf8",
+        );
+        const placeholderRes = verifyThreatModelCoverage(tempDir);
+        assert.equal(placeholderRes.ok, false);
+        assert.ok(placeholderRes.violations.some((v) => /unfilled template placeholder/i.test(v)));
+
+        // 3. Heading-only stub without STRIDE analysis MUST fail
+        writeFileSync(threatFile, "# Threat model — story 1: Checkout\n\nTODO\n", "utf8");
+        const stubRes = verifyThreatModelCoverage(tempDir);
+        assert.equal(stubRes.ok, false);
+        assert.ok(stubRes.violations.some((v) => /lacks substantive STRIDE/i.test(v)));
+
+        // 4. Properly populated STRIDE threat model MUST pass
+        writeFileSync(
+          threatFile,
+          `# Threat model — story 1: Checkout
+What we protect: Customer payment intents and order totals.
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Forged session cookie | Signed HTTP-only JWT | auth.test.ts |
+| Tampering | Client alters order total | Server-side price lookup | checkout.test.ts |
+`,
+          "utf8",
+        );
+        const validRes = verifyThreatModelCoverage(tempDir);
+        assert.equal(
+          validRes.ok,
+          true,
+          `Expected valid threat model to pass, got: ${validRes.violations.join("; ")}`,
+        );
+
+        // 5. Repository's own threat models must pass cleanly
+        const repoRes = verifyThreatModelCoverage(process.cwd());
+        assert.equal(repoRes.ok, true, `Repo threat model check failed: ${repoRes.violations.join("; ")}`);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("parseAdrStatus returns UNSET for unfilled ADR templates instead of defaulting to Accepted", () => {
+      const unfilledTemplate = `# ADR-0001: Choose PostgreSQL
+
+Status: {{STATUS}} · 2026-12-17 · Owner: {{OWNER}}
+`;
+      assert.equal(parseAdrStatus(unfilledTemplate), "UNSET");
+      assert.equal(parseAdrStatus("# ADR-0002: Missing Status Line\n\nSome context."), "UNSET");
+      assert.equal(parseAdrStatus("# ADR-0003: Auth\n\nStatus: Proposed · 2026-12-17"), "Proposed");
+      assert.equal(parseAdrStatus("# ADR-0004: Auth\n\n**Status**: Accepted"), "Accepted");
+      assert.equal(
+        parseAdrStatus("# ADR-0005: Auth\n\nStatus: Superseded by ADR-0006 · 2026-12-17"),
+        "Superseded by ADR-0006",
+      );
     });
   });
 });
