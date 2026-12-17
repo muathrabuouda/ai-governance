@@ -38,6 +38,8 @@ jobs:
         with:
           node-version: 22
 
+      - run: npm ci
+
       - name: Import Authorized Root-of-Trust Public Keys
         run: |
           # ROOT-OF-TRUST SEPARATION:
