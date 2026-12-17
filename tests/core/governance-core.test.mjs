@@ -2265,11 +2265,40 @@ What we protect: TBD
 
         const tbdCheck = verifyThreatModelCoverage(tempDir);
         assert.equal(tbdCheck.ok, false);
-        assert.ok(tbdCheck.violations.some((v) => /placeholder\/stub entries/i.test(v)));
+        assert.ok(
+          tbdCheck.violations.some(
+            (v) => /unfilled\/stub row\(s\)/i.test(v) && /Spoofing/i.test(v) && /Tampering/i.test(v),
+          ),
+          `Expected message naming unfilled rows, got: ${tbdCheck.violations.join("; ")}`,
+        );
 
         const traceMatrix = buildTraceabilityMatrix(tempDir);
         assert.equal(traceMatrix["1"].hasThreatModel, false);
-        assert.match(traceMatrix["1"].threatModelReason || "", /placeholder\/stub entries/i);
+        assert.match(traceMatrix["1"].threatModelReason || "", /unfilled\/stub row\(s\)/i);
+
+        // 1b. Threat model with 5 filled rows + 1 explicit "Out of scope for story 1" row MUST pass
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1: Checkout
+What we protect: Appointment cancellation integrity.
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Attacker cancels another user's slot | Verify session owner ID | cancel.test.ts |
+| Tampering | Forged appointment ID | Validate UUID and ownership | cancel.test.ts |
+| Repudiation | User denies cancelling | Audit log with actor + timestamp | audit.test.ts |
+| Information disclosure | Error leaks PII | Generic 404 on foreign IDs | cancel.test.ts |
+| Denial of service | Repeated cancel flood | Rate limit 10 req/min | rate.test.ts |
+| Elevation of privilege | Out of scope for story 1 (no admin role yet) | N/A | N/A |
+`,
+          "utf8",
+        );
+        const outOfScopeCheck = verifyThreatModelCoverage(tempDir);
+        assert.equal(
+          outOfScopeCheck.ok,
+          true,
+          `Expected valid model with out-of-scope row to pass, got: ${outOfScopeCheck.violations.join("; ")}`,
+        );
 
         // 2. auditAdrFiles MUST warn on an ADR with UNSET status or unfilled {{...}} placeholders
         writeFileSync(

@@ -1381,12 +1381,13 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
   };
 }
 
-const STUB_CELL_REGEX = /^(?:tbd|todo|tba|wip|fixme|n\/a|none|placeholder|pending|fill\s*me|-+|\.{2,}|\?+)$/i;
+const STUB_CELL_REGEX =
+  /^(?:tbd|todo|tba|wip|fixme|n\/a|none|placeholder|pending|fill\s*me|xxx|-+|\.{2,}|\?+)$/i;
 
 /**
  * Validates a single STRIDE threat model file for existence, non-emptiness,
- * absence of template placeholders ({{...}}) or stub tokens (TBD/TODO/N/A),
- * and substantive STRIDE analysis.
+ * absence of template placeholders ({{...}}) or stub tokens (TBD/TODO/N/A/xxx),
+ * and substantive STRIDE analysis across every row.
  * Shared single source of truth used by both verifyThreatModelCoverage() and traceability.mjs.
  *
  * @param {string} threatFile - Absolute path to story-<n>.md
@@ -1429,7 +1430,8 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") 
     };
   }
 
-  // Inspect STRIDE Markdown table rows: reject rows where scenario/control/check cells are only stub tokens (TBD, TODO, etc.)
+  // Inspect STRIDE Markdown table rows: every row must have real scenario/control/check text
+  // or an explicit "Out of scope" justification (not filler tokens like TBD, TODO, N/A, xxx, -, ?)
   const rawTableRows = threatContent
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -1437,7 +1439,7 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") 
     .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
     .filter((l) => !/^\|\s*Threat\s*\(STRIDE\)/i.test(l));
 
-  let stubOnlyRowCount = 0;
+  const unfilledRows = [];
   const substantiveTableRows = [];
 
   for (const row of rawTableRows) {
@@ -1445,22 +1447,23 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") 
       .split("|")
       .slice(1, -1)
       .map((c) => c.trim());
+    const rowName = cells[0] || "Unnamed row";
     // Columns after the first (Threat category) hold the actual analysis (scenario, control, test/check)
     const analysisCells = cells.length > 1 ? cells.slice(1) : cells;
+    const isExplicitOutOfScope = analysisCells.some((c) => /out\s+of\s+scope/i.test(c));
     const realCells = analysisCells.filter((c) => c.length > 0 && !STUB_CELL_REGEX.test(c));
-    const stubCells = analysisCells.filter((c) => c.length > 0 && STUB_CELL_REGEX.test(c));
 
-    if (realCells.length >= 2) {
+    if (isExplicitOutOfScope || realCells.length >= 2) {
       substantiveTableRows.push(row);
-    } else if (stubCells.length > 0 && realCells.length === 0) {
-      stubOnlyRowCount++;
+    } else {
+      unfilledRows.push(rowName);
     }
   }
 
-  if (rawTableRows.length > 0 && substantiveTableRows.length === 0 && stubOnlyRowCount > 0) {
+  if (rawTableRows.length > 0 && unfilledRows.length > 0) {
     return {
       ok: false,
-      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} contains placeholder/stub entries (e.g. TBD/TODO) instead of substantive threat analysis.`,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} has unfilled/stub row(s): ${unfilledRows.join(", ")}. Replace filler values (e.g. TBD/TODO/N/A) with real scenario, control, and check text (or explicit "Out of scope: <reason>").`,
     };
   }
 
