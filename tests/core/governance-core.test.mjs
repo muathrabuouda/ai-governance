@@ -35,6 +35,7 @@ import {
   verifyAuditChain,
   verifyCriteriaIntegrity,
   verifyThreatModelCoverage,
+  auditAdrFiles,
 } from "../../scripts/state-guardian.mjs";
 import { parseAdrStatus } from "../../scripts/scaffold.mjs";
 
@@ -2223,6 +2224,76 @@ Status: {{STATUS}} · 2026-12-17 · Owner: {{OWNER}}
         parseAdrStatus("# ADR-0005: Auth\n\nStatus: Superseded by ADR-0006 · 2026-12-17"),
         "Superseded by ADR-0006",
       );
+    });
+
+    test("threat model gate and trace reject TBD stubs, stay aligned, and auditAdrFiles warns on unfilled ADRs", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-tbd-trace-adr-"));
+      try {
+        const docsDir = join(tempDir, "docs");
+        const foundationDir = join(docsDir, "foundation");
+        const adrDir = join(foundationDir, "adr");
+        const lifecycleDir = join(docsDir, "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        mkdirSync(adrDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Checkout\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Specification
+### Story 1: Checkout
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Cart ready | Pay | Confirmed |
+`,
+          "utf8",
+        );
+
+        // 1. Threat model filled only with "TBD" MUST be rejected by BOTH verifyThreatModelCoverage AND trace
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1: Checkout
+What we protect: TBD
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | TBD | TBD | TBD |
+| Tampering | TBD | TBD | TBD |
+`,
+          "utf8",
+        );
+
+        const tbdCheck = verifyThreatModelCoverage(tempDir);
+        assert.equal(tbdCheck.ok, false);
+        assert.ok(tbdCheck.violations.some((v) => /placeholder\/stub entries/i.test(v)));
+
+        const traceMatrix = buildTraceabilityMatrix(tempDir);
+        assert.equal(traceMatrix["1"].hasThreatModel, false);
+        assert.match(traceMatrix["1"].threatModelReason || "", /placeholder\/stub entries/i);
+
+        // 2. auditAdrFiles MUST warn on an ADR with UNSET status or unfilled {{...}} placeholders
+        writeFileSync(
+          join(adrDir, "0001-choose-db.md"),
+          `# ADR-0001: Choose DB\n\nStatus: {{STATUS}} · 2026-12-17 · Owner: {{OWNER}}\n`,
+          "utf8",
+        );
+        const adrUnfilled = auditAdrFiles(tempDir);
+        assert.equal(adrUnfilled.ok, false);
+        assert.equal(adrUnfilled.warnings.length, 1);
+        assert.match(adrUnfilled.warnings[0], /Status is UNSET/);
+
+        // 3. Once ADR is filled, auditAdrFiles passes cleanly
+        writeFileSync(
+          join(adrDir, "0001-choose-db.md"),
+          `# ADR-0001: Choose DB\n\nStatus: Accepted · 2026-12-17 · Owner: Engineer\n\n## Decision\nUse PostgreSQL.\n`,
+          "utf8",
+        );
+        const adrFilled = auditAdrFiles(tempDir);
+        assert.equal(adrFilled.ok, true);
+        assert.equal(adrFilled.warnings.length, 0);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

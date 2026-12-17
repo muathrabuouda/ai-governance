@@ -9,9 +9,9 @@
 
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getGovernanceDocsRelDir } from "./scaffold.mjs";
+import { getGovernanceDocsRelDir, parseAdrStatus } from "./scaffold.mjs";
 
 /**
  * Returns path to .governance state directory in target project.
@@ -1381,12 +1381,168 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
   };
 }
 
+const STUB_CELL_REGEX = /^(?:tbd|todo|tba|wip|fixme|n\/a|none|placeholder|pending|fill\s*me|-+|\.{2,}|\?+)$/i;
+
+/**
+ * Validates a single STRIDE threat model file for existence, non-emptiness,
+ * absence of template placeholders ({{...}}) or stub tokens (TBD/TODO/N/A),
+ * and substantive STRIDE analysis.
+ * Shared single source of truth used by both verifyThreatModelCoverage() and traceability.mjs.
+ *
+ * @param {string} threatFile - Absolute path to story-<n>.md
+ * @param {string|number} storyNum
+ * @param {string} [docsRel]
+ * @returns {{ ok: boolean, reason: string|null }}
+ */
+export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") {
+  const relLabel = `${docsRel}/lifecycle/threat-model/story-${storyNum}.md`;
+  if (!existsSync(threatFile)) {
+    return {
+      ok: false,
+      reason: `Story ${storyNum} is active in progress.md but missing a STRIDE Threat Model at ${relLabel}`,
+    };
+  }
+
+  let threatContent = "";
+  try {
+    threatContent = readFileSync(threatFile, "utf8").trim();
+  } catch {
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: Unable to read STRIDE Threat Model at ${relLabel}`,
+    };
+  }
+
+  if (threatContent.length === 0) {
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} is empty. Fill out the threat analysis before proceeding.`,
+    };
+  }
+
+  const unfilledPlaceholders = [...new Set(threatContent.match(/\{\{[A-Z0-9_]+\}\}/g) || [])];
+  if (unfilledPlaceholders.length > 0) {
+    const preview = unfilledPlaceholders.slice(0, 4).join(", ");
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} still contains ${unfilledPlaceholders.length} unfilled template placeholder(s) (${preview}). Complete the template before verification.`,
+    };
+  }
+
+  // Inspect STRIDE Markdown table rows: reject rows where scenario/control/check cells are only stub tokens (TBD, TODO, etc.)
+  const rawTableRows = threatContent
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("|"))
+    .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
+    .filter((l) => !/^\|\s*Threat\s*\(STRIDE\)/i.test(l));
+
+  let stubOnlyRowCount = 0;
+  const substantiveTableRows = [];
+
+  for (const row of rawTableRows) {
+    const cells = row
+      .split("|")
+      .slice(1, -1)
+      .map((c) => c.trim());
+    // Columns after the first (Threat category) hold the actual analysis (scenario, control, test/check)
+    const analysisCells = cells.length > 1 ? cells.slice(1) : cells;
+    const realCells = analysisCells.filter((c) => c.length > 0 && !STUB_CELL_REGEX.test(c));
+    const stubCells = analysisCells.filter((c) => c.length > 0 && STUB_CELL_REGEX.test(c));
+
+    if (realCells.length >= 2) {
+      substantiveTableRows.push(row);
+    } else if (stubCells.length > 0 && realCells.length === 0) {
+      stubOnlyRowCount++;
+    }
+  }
+
+  if (rawTableRows.length > 0 && substantiveTableRows.length === 0 && stubOnlyRowCount > 0) {
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} contains placeholder/stub entries (e.g. TBD/TODO) instead of substantive threat analysis.`,
+    };
+  }
+
+  const strideKeywordCount = (
+    threatContent.match(
+      /\b(?:Spoofing|Tampering|Repudiation|Information disclosure|Denial of service|Elevation of privilege|STRIDE)\b/gi,
+    ) || []
+  ).length;
+
+  // For non-table STRIDE documents, ensure content is not just stubbed prose
+  const nonTableContent = threatContent
+    .split(/\r?\n/)
+    .filter((l) => !l.trim().startsWith("|"))
+    .join("\n")
+    .trim();
+  const hasRealProse =
+    nonTableContent.length >= 120 &&
+    !STUB_CELL_REGEX.test(nonTableContent) &&
+    !/What we protect:\s*(?:tbd|todo|tba|wip|n\/a)\b/i.test(nonTableContent);
+
+  if (substantiveTableRows.length === 0 && (strideKeywordCount < 2 || !hasRealProse)) {
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} lacks substantive STRIDE threat analysis.`,
+    };
+  }
+
+  return { ok: true, reason: null };
+}
+
+/**
+ * Audits ADR files in docs/foundation/adr/ for unset status or unfilled template placeholders.
+ * Returns non-fatal warnings so governance check surfaces draft/unfilled ADRs clearly.
+ *
+ * @param {string} [projectRoot]
+ * @returns {{ ok: boolean, warnings: string[], checked: number }}
+ */
+export function auditAdrFiles(projectRoot = process.cwd()) {
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const adrDir = resolve(projectRoot, `${docsRel}/foundation/adr`);
+  if (!existsSync(adrDir)) {
+    return { ok: true, warnings: [], checked: 0 };
+  }
+
+  const files = readdirSync(adrDir)
+    .filter((f) => f.endsWith(".md"))
+    .sort();
+  const warnings = [];
+
+  for (const file of files) {
+    const filePath = resolve(adrDir, file);
+    try {
+      const content = readFileSync(filePath, "utf8");
+      const status = parseAdrStatus(content);
+      const placeholders = [...new Set(content.match(/\{\{[A-Z0-9_]+\}\}/g) || [])];
+
+      if (status === "UNSET" || placeholders.length > 0) {
+        const details = [];
+        if (status === "UNSET") details.push("Status is UNSET");
+        if (placeholders.length > 0) {
+          details.push(`${placeholders.length} unfilled template placeholder(s)`);
+        }
+        warnings.push(`${docsRel}/foundation/adr/${file}: ${details.join(" and ")}`);
+      }
+    } catch {
+      // Non-fatal unreadable ADR
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    warnings,
+    checked: files.length,
+  };
+}
+
 /**
  * Verifies that active stories in progress have an associated threat model.
  * Enforces a strict blocking gate unless an explicit documented waiver exists
  * or the story has been formally deprecated.
  *
- * @param {string} projectRoot
+ * @param {string} [projectRoot]
  * @returns {{ ok: boolean, violations: string[], waived: string[] }}
  */
 export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
@@ -1433,66 +1589,9 @@ export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
       continue;
     }
 
-    if (!existsSync(threatFile)) {
-      violations.push(
-        `Story ${storyNum} is active in progress.md but missing a STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md`,
-      );
-      continue;
-    }
-
-    // Validate that the threat model file is genuinely populated (not empty or an unfilled template)
-    let threatContent = "";
-    try {
-      threatContent = readFileSync(threatFile, "utf8").trim();
-    } catch {
-      violations.push(
-        `Story ${storyNum}: Unable to read STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md`,
-      );
-      continue;
-    }
-
-    if (threatContent.length === 0) {
-      violations.push(
-        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md is empty. Fill out the threat analysis before proceeding.`,
-      );
-      continue;
-    }
-
-    const unfilledPlaceholders = [...new Set(threatContent.match(/\{\{[A-Z0-9_]+\}\}/g) || [])];
-    if (unfilledPlaceholders.length > 0) {
-      const preview = unfilledPlaceholders.slice(0, 4).join(", ");
-      violations.push(
-        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md still contains ${unfilledPlaceholders.length} unfilled template placeholder(s) (${preview}). Complete the template before verification.`,
-      );
-      continue;
-    }
-
-    // Verify substantive STRIDE analysis (populated Markdown table rows or explicit STRIDE sections)
-    const tableDataRows = threatContent
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("|"))
-      .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
-      .filter((l) => !/^\|\s*Threat\s*\(STRIDE\)/i.test(l))
-      .filter((l) => {
-        const cells = l
-          .split("|")
-          .slice(1, -1)
-          .map((c) => c.trim());
-        const populatedCells = cells.filter((c) => c.length > 0 && !/^-+$/.test(c));
-        return populatedCells.length >= 2;
-      });
-
-    const strideKeywordCount = (
-      threatContent.match(
-        /\b(?:Spoofing|Tampering|Repudiation|Information disclosure|Denial of service|Elevation of privilege|STRIDE)\b/gi,
-      ) || []
-    ).length;
-
-    if (tableDataRows.length === 0 && (strideKeywordCount < 2 || threatContent.length < 120)) {
-      violations.push(
-        `Story ${storyNum}: STRIDE Threat Model at ${docsRel}/lifecycle/threat-model/story-${storyNum}.md lacks substantive STRIDE threat analysis.`,
-      );
+    const validation = validateThreatModelFile(threatFile, storyNum, docsRel);
+    if (!validation.ok && validation.reason) {
+      violations.push(validation.reason);
     }
   }
 

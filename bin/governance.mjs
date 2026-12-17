@@ -28,6 +28,7 @@ import { detectStacks, runStage } from "../scripts/stack-runner.mjs";
 import {
   verifyCriteriaIntegrity,
   verifyThreatModelCoverage,
+  auditAdrFiles,
   approveSpec,
   rebaselineSpec,
   deprecateStory,
@@ -294,6 +295,14 @@ const COMMANDS = {
       } else {
         console.error(`   ${g2.message}`);
         if (g2.blocking) failed = true;
+      }
+
+      // Advisory ADR check: warn if any ADR still has UNSET status or unfilled template placeholders
+      const adrAudit = auditAdrFiles(process.cwd());
+      if (!adrAudit.ok) {
+        for (const w of adrAudit.warnings) {
+          console.warn(`   [WARN] Unfilled ADR: ${w}`);
+        }
       }
 
       // 3. Secrets Scan in current project

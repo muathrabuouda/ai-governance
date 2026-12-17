@@ -9,7 +9,7 @@
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
-import { extractCriteriaBlocks, loadGovernanceState } from "./state-guardian.mjs";
+import { extractCriteriaBlocks, loadGovernanceState, validateThreatModelFile } from "./state-guardian.mjs";
 import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
 
@@ -349,7 +349,9 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const hasSpec = Boolean(blocks[storyNum]);
 
     const threatFile = resolve(threatDir, `story-${storyNum}.md`);
-    const hasThreatModel = existsSync(threatFile);
+    const threatValidation = validateThreatModelFile(threatFile, storyNum, docsRel);
+    const hasThreatModel = threatValidation.ok;
+    const threatModelReason = threatValidation.ok ? null : threatValidation.reason;
 
     const regexTags = [
       new RegExp(`@story\\s+${storyNum}\\b`, "i"),
@@ -551,6 +553,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
       supersededBy: isDeprecated ? state.deprecatedStories[storyNum].supersededBy : null,
       hasThreatModel,
       threatModelPath: hasThreatModel ? `${docsRel}/lifecycle/threat-model/story-${storyNum}.md` : null,
+      threatModelReason,
       implementations,
       tests,
       criteriaHash: state.storyHashes[storyNum] || null,
@@ -600,7 +603,7 @@ export function formatTraceabilityTerminal(matrix, filterStory) {
       `  - Criteria Lock:  ${item.isApproved ? `[PASS] Locked (${item.criteriaHash?.slice(0, 10)}...)` : "[WARN] Not approved"}`,
     );
     lines.push(
-      `  - Threat Model:   ${item.hasThreatModel ? `[PASS] ${item.threatModelPath}` : item.isDeprecated ? "[INFO] Waived (deprecated)" : "[FAIL] Missing"}`,
+      `  - Threat Model:   ${item.hasThreatModel ? `[PASS] ${item.threatModelPath}` : item.isDeprecated ? "[INFO] Waived (deprecated)" : `[FAIL] ${item.threatModelReason || "Missing"}`}`,
     );
 
     if (item.implementations.length > 0) {
