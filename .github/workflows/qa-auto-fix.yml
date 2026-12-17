@@ -145,7 +145,11 @@ jobs:
               `3. Add or update core tests in tests/core/governance-core.test.mjs covering all acceptance criteria.`,
               `4. Do NOT modify files inside .governance/ or .github/workflows/.`,
               `5. Use English comments and DocBlocks only; zero emojis.`,
-              `6. Do NOT run git commit or git push — the workflow handles verification, versioning, and pushing.`,
+              `6. Write a descriptive Conventional Commit message describing the exact root cause and fix to /tmp/qa-commit-msg.txt:`,
+              `   - Line 1 (subject): <type>(<scope>): <concise summary of what was fixed> (#${issue.number}) — MUST be <= 100 characters.`,
+              `   - Line 2: blank line.`,
+              `   - Line 3+ (body): 2-4 concise bullet points explaining the root cause, the fix applied, and tests added.`,
+              `7. Do NOT run git commit or git push — the workflow handles verification, versioning, and pushing.`,
             ].join("\n");
             fs.writeFileSync("/tmp/gemini-prompt.txt", prompt, "utf8");
           '
@@ -183,14 +187,51 @@ jobs:
         env:
           ISSUE_NUM: ${{ steps.issue.outputs.number }}
         run: |
-          # 1. Commit the issue fix
+          # 1. Validate / prepare descriptive Conventional Commit message from /tmp/qa-commit-msg.txt
+          node -e '
+            const fs = require("fs");
+            const issue = JSON.parse(fs.readFileSync("/tmp/qa-issue.json", "utf8"));
+            const refSuffix = `(#${issue.number})`;
+            const ccRegex = /^(fix|feat|refactor|chore|test|docs|style|perf)(\([a-z0-9_-]+\))?: .+/;
+            let raw = fs.existsSync("/tmp/qa-commit-msg.txt")
+              ? fs.readFileSync("/tmp/qa-commit-msg.txt", "utf8").trim()
+              : "";
+            let lines = raw.split(/\r?\n/);
+            let subject = (lines[0] || "").trim();
+
+            if (!ccRegex.test(subject)) {
+              const cleanTitle = String(issue.title || "fix QA issue")
+                .replace(/^\[QA\]\s*/i, "")
+                .replace(/\s+/g, " ")
+                .trim();
+              const maxDesc = 100 - `fix(qa):  ${refSuffix}`.length;
+              subject = `fix(qa): ${cleanTitle.slice(0, maxDesc).trim()} ${refSuffix}`;
+              lines = [subject, "", `Fixes issue #${issue.number}: ${cleanTitle}`];
+            } else {
+              if (!subject.includes(refSuffix)) {
+                const maxPrefix = 100 - refSuffix.length - 1;
+                subject = `${subject.slice(0, maxPrefix).trim()} ${refSuffix}`;
+              } else if (subject.length > 100) {
+                const withoutRef = subject.replace(refSuffix, "").trim();
+                const maxPrefix = 100 - refSuffix.length - 1;
+                subject = `${withoutRef.slice(0, maxPrefix).trim()} ${refSuffix}`;
+              }
+              lines[0] = subject;
+            }
+
+            fs.writeFileSync("/tmp/qa-commit-msg.txt", lines.join("\n").trim() + "\n", "utf8");
+            fs.writeFileSync("/tmp/qa-commit-subject.txt", subject, "utf8");
+            console.log(`[INFO] Commit subject: ${subject}`);
+          '
+
           git add -A
-          git commit -m "fix(qa): resolve QA issue #${ISSUE_NUM}"
+          git commit -F /tmp/qa-commit-msg.txt
 
           # 2. Bump strict SemVer 2.0.0 patch in package.json and prepend CHANGELOG.md entry
           node -e '
             const fs = require("fs");
             const issue = JSON.parse(fs.readFileSync("/tmp/qa-issue.json", "utf8"));
+            const subject = fs.readFileSync("/tmp/qa-commit-subject.txt", "utf8").trim();
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const [maj, min, pat] = pkg.version.split(".").map(Number);
             const nextSemver = `${maj}.${min}.${pat + 1}`;
@@ -200,13 +241,15 @@ jobs:
 
             const today = new Date().toISOString().split("T")[0];
             const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
-            const entry = `## [${nextTag}](https://github.com/muathrabuouda/ai-governance/releases/tag/${nextTag}) - ${today}\n\n### Fixed\n\n- ${issue.title.replace(/^\[QA\]\s*/, "")} (#${issue.number}).\n\n`;
+            const summary = subject.replace(/^[a-z]+(?:\([a-z0-9_-]+\))?:\s*/i, "");
+            const entry = `## [${nextTag}](https://github.com/muathrabuouda/ai-governance/releases/tag/${nextTag}) - ${today}\n\n### Fixed\n\n- ${summary}\n\n`;
             const updated = changelog.replace(/(## \[v)/, entry + "$1");
             fs.writeFileSync("CHANGELOG.md", updated, "utf8");
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `semver=${nextSemver}\ntag=${nextTag}\n`);
           '
 
           NEXT_TAG=$(node -e 'const p=JSON.parse(require("fs").readFileSync("package.json","utf8")); const [a,b,c]=p.version.split("."); console.log(`v${a}.${b.padStart(2,"0")}.${c.padStart(2,"0")}`);')
+          COMMIT_SUBJECT=$(cat /tmp/qa-commit-subject.txt)
           npx prettier --write package.json CHANGELOG.md
           npm run format
           git add package.json CHANGELOG.md
@@ -217,9 +260,9 @@ jobs:
 
           # Create tag (signed if GPG key configured, annotated otherwise)
           if [ "$(git config --global commit.gpgsign)" = "true" ]; then
-            git tag -s "$NEXT_TAG" -m "Release $NEXT_TAG: resolve QA issue #${ISSUE_NUM}" HEAD
+            git tag -s "$NEXT_TAG" -m "Release ${NEXT_TAG}: ${COMMIT_SUBJECT}" HEAD
           else
-            git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG: resolve QA issue #${ISSUE_NUM}" HEAD
+            git tag -a "$NEXT_TAG" -m "Release ${NEXT_TAG}: ${COMMIT_SUBJECT}" HEAD
           fi
 
           git push origin HEAD:main
