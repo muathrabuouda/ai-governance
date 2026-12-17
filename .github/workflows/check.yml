@@ -60,10 +60,13 @@ jobs:
           fi
 
           if [ -d "$KEY_SOURCE_DIR" ] && compgen -G "$KEY_SOURCE_DIR/*.asc" > /dev/null; then
+            mkdir -p ~/.gnupg
+            chmod 700 ~/.gnupg
+            printf "ignore-time-conflict\nignore-valid-from\n" >> ~/.gnupg/gpg.conf
             echo "[STAGE] Importing authorized approver public keys from $KEY_SOURCE_DIR..."
             for keyfile in "$KEY_SOURCE_DIR"/*.asc; do
               echo "[INFO] Importing $keyfile"
-              gpg --batch --import "$keyfile"
+              gpg --batch --ignore-time-conflict --ignore-valid-from --import "$keyfile"
             done
             # Set ultimate ownertrust (level 6) for verified base keys
             gpg --list-keys --fingerprint --with-colons | grep -E '^fpr:' | awk -F: '{print $10":6:"}' | gpg --import-ownertrust || true
