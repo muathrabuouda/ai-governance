@@ -1385,6 +1385,22 @@ const STUB_CELL_REGEX =
   /^(?:tbd|todo|tba|wip|fixme|n\/a|none|placeholder|pending|fill\s*me|xxx|-+|\.{2,}|\?+)$/i;
 
 /**
+ * Determines whether a STRIDE threat model table cell is empty, a known filler token,
+ * repeated single-character noise (e.g. "xxxx"), or too short (< 3 letters) to be substantive.
+ *
+ * @param {string} cell
+ * @returns {boolean}
+ */
+function isStubOrTrivialCell(cell) {
+  const trimmed = (cell || "").trim();
+  if (!trimmed) return true;
+  if (STUB_CELL_REGEX.test(trimmed)) return true;
+  if (/^([A-Za-z0-9])\1+$/.test(trimmed)) return true;
+  const letterCount = (trimmed.match(/[A-Za-z\u0600-\u06FF]/g) || []).length;
+  return letterCount < 3;
+}
+
+/**
  * Validates a single STRIDE threat model file for existence, non-emptiness,
  * absence of template placeholders ({{...}}) or stub tokens (TBD/TODO/N/A/xxx),
  * and substantive STRIDE analysis across every row.
@@ -1451,7 +1467,7 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") 
     // Columns after the first (Threat category) hold the actual analysis (scenario, control, test/check)
     const analysisCells = cells.length > 1 ? cells.slice(1) : cells;
     const isExplicitOutOfScope = analysisCells.some((c) => /out\s+of\s+scope/i.test(c));
-    const realCells = analysisCells.filter((c) => c.length > 0 && !STUB_CELL_REGEX.test(c));
+    const realCells = analysisCells.filter((c) => !isStubOrTrivialCell(c));
 
     if (isExplicitOutOfScope || realCells.length >= 2) {
       substantiveTableRows.push(row);

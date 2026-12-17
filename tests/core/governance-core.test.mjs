@@ -2468,5 +2468,81 @@ What we protect: Appointment ownership and cancellation audit log.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("threat model gate and trace reject single-character filler such as 'x' (#5)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-5-"));
+      try {
+        const docsDir = join(tempDir, "docs");
+        const foundationDir = join(docsDir, "foundation");
+        const lifecycleDir = join(docsDir, "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        const srcDir = join(tempDir, "src");
+        const testsDir = join(tempDir, "tests");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+        mkdirSync(srcDir, { recursive: true });
+        mkdirSync(testsDir, { recursive: true });
+
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel an appointment\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Specification
+### Story 1: Cancel an appointment
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Active booking | User cancels | Booking cancelled |
+`,
+          "utf8",
+        );
+        writeFileSync(join(srcDir, "story-1-cancel.ts"), "// Story 1 implementation\n", "utf8");
+        writeFileSync(
+          join(testsDir, "story-1.test.ts"),
+          'test("Story 1 [AC-1.1] cancels booking", () => {});\n',
+          "utf8",
+        );
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        const threatFile = join(threatDir, "story-1.md");
+        writeFileSync(
+          threatFile,
+          `# Threat model — story 1: Cancel an appointment
+What we protect: x
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | x | x | x |
+| Tampering | x | x | x |
+| Repudiation | x | x | x |
+| Information disclosure | x | x | x |
+| Denial of service | x | x | x |
+| Elevation of privilege | x | x | x |
+`,
+          "utf8",
+        );
+
+        // 1. Stage 2 must reject 'x' filler and name all 6 unfilled rows
+        const checkRes = verifyThreatModelCoverage(tempDir);
+        assert.equal(checkRes.ok, false);
+        assert.ok(
+          checkRes.violations.some(
+            (v) =>
+              /unfilled\/stub row\(s\)/i.test(v) && /Spoofing/i.test(v) && /Elevation of privilege/i.test(v),
+          ),
+          `Expected message naming unfilled rows, got: ${checkRes.violations.join("; ")}`,
+        );
+
+        // 2. trace 1 must NOT show [VERIFIED] or Threat Model [PASS]
+        const passingTests = [{ name: "Story 1 [AC-1.1] cancels booking", status: "passed", duration: 5 }];
+        const matrix = buildTraceabilityMatrix(tempDir, { testResults: passingTests });
+        assert.equal(matrix["1"].hasThreatModel, false);
+        assert.notEqual(matrix["1"].status, "VERIFIED");
+
+        const traceOut = formatTraceabilityTerminal(matrix, "1");
+        assert.equal(traceOut.includes("[VERIFIED]"), false);
+        assert.match(traceOut, /Threat Model:\s+\[FAIL\]/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
