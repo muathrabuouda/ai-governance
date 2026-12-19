@@ -58,7 +58,7 @@ export function generateVerdict({ gateResults, policy, stacks, startTime }, proj
   const warningGates = gateResults.filter(
     (g) =>
       g.status === GateStatus.REQUIRES_REVIEW ||
-      (g.passed && g.status === GateStatus.SKIPPED && g.message?.includes("[WARN]")),
+      (g.status === GateStatus.SKIPPED && g.message?.includes("[WARN]")),
   );
 
   let overallVerdict = "APPROVED";
@@ -235,7 +235,7 @@ export function getGateBadge(gate) {
     return "[SKIP]";
   }
   if (gate.status === GateStatus.NOT_CONFIGURED) {
-    return gate.passed ? "[NOT CONFIGURED]" : "[FAIL]";
+    return gate.blocking === false ? "[NOT CONFIGURED]" : gate.passed ? "[NOT CONFIGURED]" : "[FAIL]";
   }
   if (gate.status === GateStatus.REQUIRES_REVIEW) {
     return "[WARN]";
@@ -275,9 +275,12 @@ export function generateReportMarkdown(verdict) {
         : `Status ${sigStatus}`;
 
   const evidenceAttest = verdict.liveAttestation || verdict.evidenceAttestation || {};
+  const rawEvidenceDesc = evidenceAttest.description || "SHA-256 Digest Only";
   const evidenceSigDescription = evidenceAttest.signed
-    ? `Verified (${evidenceAttest.description})`
-    : `Unsigned (${evidenceAttest.description || "SHA-256 Digest Only"})`;
+    ? `Verified (${rawEvidenceDesc})`
+    : /^Unsigned\b/i.test(rawEvidenceDesc)
+      ? rawEvidenceDesc
+      : `Unsigned (${rawEvidenceDesc})`;
 
   return `# Governance Verification Report
 

@@ -97,7 +97,9 @@ const COMMANDS = {
         console.error("Usage: governance new:adr <title>");
         process.exit(1);
       }
-      addAdr(title);
+      if (!addAdr(title)) {
+        process.exit(1);
+      }
     },
   },
   "list:adr": {
@@ -112,7 +114,9 @@ const COMMANDS = {
         console.error("Usage: governance new:story <number> <title>");
         process.exit(1);
       }
-      addStory(num, titleParts.join(" "));
+      if (!addStory(num, titleParts.join(" "))) {
+        process.exit(1);
+      }
     },
   },
   "new:threat": {
@@ -123,7 +127,9 @@ const COMMANDS = {
         console.error("Usage: governance new:threat <story-number> [title]");
         process.exit(1);
       }
-      addThreatModel(num, titleParts.join(" ") || undefined);
+      if (!addThreatModel(num, titleParts.join(" ") || undefined)) {
+        process.exit(1);
+      }
     },
   },
   rules: {
@@ -254,7 +260,7 @@ const COMMANDS = {
           status: criteriaCheck.ok ? GateStatus.PASSED : GateStatus.FAILED,
           message: criteriaCheck.ok
             ? "Acceptance Criteria integrity intact (no tampering detected)"
-            : criteriaCheck.violations.join("\n   [FAIL] "),
+            : criteriaCheck.violations.map((v) => `[FAIL] ${v}`).join("\n   "),
         },
         policy,
       );
@@ -280,7 +286,7 @@ const COMMANDS = {
           status: threatCheck.ok ? GateStatus.PASSED : GateStatus.FAILED,
           message: threatCheck.ok
             ? "Threat model coverage verified for active stories"
-            : threatCheck.violations.join("\n   [FAIL] "),
+            : threatCheck.violations.map((v) => `[FAIL] ${v}`).join("\n   "),
         },
         policy,
       );
@@ -430,6 +436,7 @@ const COMMANDS = {
         }
       }
       if (!anyFormatRun) {
+        console.log(`\n[STAGE 6/9] Verifying Code Formatting...`);
         const g = evaluateGate(
           "formatting",
           {
@@ -439,7 +446,7 @@ const COMMANDS = {
           policy,
         );
         lastFormatGate = g;
-        console.log(`\n${g.message}`);
+        console.log(`   ${g.message}`);
         if (!g.passed && g.blocking) failed = true;
       }
       gateResults.push({
@@ -471,6 +478,7 @@ const COMMANDS = {
         }
       }
       if (!anyLintRun) {
+        console.log(`\n[STAGE 7/9] Running Static Analysis & Lint...`);
         const g = evaluateGate(
           "static_analysis",
           {
@@ -480,7 +488,7 @@ const COMMANDS = {
           policy,
         );
         lastLintGate = g;
-        console.log(`\n${g.message}`);
+        console.log(`   ${g.message}`);
         if (!g.passed && g.blocking) failed = true;
       }
       gateResults.push({

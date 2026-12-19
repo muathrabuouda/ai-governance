@@ -19,10 +19,12 @@ const deps = { ...pkg.dependencies, ...pkg.devDependencies };
 const docsRel = getGovernanceDocsRelDir(targetDir);
 const standardDepsPath = resolve(targetDir, `${docsRel}/standards/dependencies.md`);
 const legacyDepsPath = resolve(targetDir, `${docsRel}/dependencies.md`);
-const depsPath = existsSync(standardDepsPath) ? standardDepsPath : legacyDepsPath;
+const useStandardPath = existsSync(standardDepsPath);
+const depsPath = useStandardPath ? standardDepsPath : legacyDepsPath;
+const depsRelLabel = useStandardPath ? `${docsRel}/standards/dependencies.md` : `${docsRel}/dependencies.md`;
 
 if (!existsSync(depsPath)) {
-  console.log(`deps: No docs/dependencies.md found in "${targetDir}" (skipped).`);
+  console.log(`deps: No ${depsRelLabel} found in "${targetDir}" (skipped).`);
   process.exit(0);
 }
 
@@ -43,7 +45,7 @@ const problems = [];
 for (const [name, range] of Object.entries(deps)) {
   const row = approved.get(name);
   if (!/^\d+\.\d+\.\d+$/.test(range)) problems.push(`${name}: "${range}" is not pinned to an exact version`);
-  if (!row) problems.push(`${name}: not in docs/dependencies.md — a person must approve it first`);
+  if (!row) problems.push(`${name}: not in ${depsRelLabel} — a person must approve it first`);
   else {
     if (row.version !== range)
       problems.push(`${name}: package.json has ${range}, approved version is ${row.version}`);

@@ -136,7 +136,7 @@ describe("Governance Core Integration Tests", () => {
       assert.equal(resFail.blocking, true);
 
       const resWarn = evaluateGate("gate_warn", { status: GateStatus.NOT_CONFIGURED }, policyFail);
-      assert.equal(resWarn.passed, true);
+      assert.equal(resWarn.passed, false);
       assert.equal(resWarn.blocking, false);
       assert.equal(resWarn.status, GateStatus.SKIPPED);
     });
@@ -2798,6 +2798,82 @@ test("1.3 foreign returns 403", () => {});
         const concise = formatConciseGpgError(rawErr);
         assert.equal(concise, 'BAD signature from "Jane Doe <jane@example.com>"');
         assert.equal(concise.includes("Command failed:"), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("skipped gates set passed: false, new:story exits 1 on duplicate, deps uses resolved path, report avoids Unsigned duplication (#10)", () => {
+      // 1. Skipped / not configured non-blocking gate must report passed: false, blocking: false
+      const skippedRes = evaluateGate(
+        "design_system",
+        { status: GateStatus.SKIPPED, message: "No frontend files" },
+        DEFAULT_POLICY,
+      );
+      assert.equal(skippedRes.passed, false);
+      assert.equal(skippedRes.blocking, false);
+      assert.equal(skippedRes.status, GateStatus.SKIPPED);
+
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-10-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 2. new:story exits 1 when story already exists
+        const foundationDir = join(tempDir, "docs", "foundation");
+        const standardsDir = join(tempDir, "docs", "standards");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(standardsDir, { recursive: true });
+        writeFileSync(join(foundationDir, "02-spec.md"), "# Spec\n### Story 1: Existing\n", "utf8");
+        const dupStoryRes = spawnSync(process.execPath, [cliBin, "new:story", "1", "Duplicate"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(dupStoryRes.status, 1, "Duplicate new:story must exit with non-zero code");
+
+        // 3. check-deps prints actual docs/standards/dependencies.md path
+        writeFileSync(
+          join(standardsDir, "dependencies.md"),
+          "# Approved Dependencies\n| Package | Version | License |\n| :--- | :--- | :--- |\n",
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({ name: "tmp", version: "1.0.0", dependencies: { dayjs: "1.11.13" } }),
+          "utf8",
+        );
+        const depsRes = spawnSync(
+          process.execPath,
+          [join(process.cwd(), "scripts", "check-deps.mjs"), tempDir],
+          {
+            cwd: tempDir,
+            encoding: "utf8",
+          },
+        );
+        assert.equal(depsRes.status, 1);
+        assert.match(depsRes.stderr, /not in docs\/standards\/dependencies\.md/);
+
+        // 4. generateVerdict report.md does not double-wrap "Unsigned (Unsigned (...))"
+        generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "design_system",
+                name: "Design System",
+                required: false,
+                status: GateStatus.SKIPPED,
+                passed: false,
+                blocking: false,
+                message: "[INFO] Design System skipped",
+              },
+            ],
+            policy: DEFAULT_POLICY,
+            stacks: [{ name: "Node.js", type: "node", hasInstalledDeps: true }],
+            startTime: Date.now() - 10,
+          },
+          tempDir,
+        );
+        const reportMd = readFileSync(join(tempDir, ".governance", "evidence", "report.md"), "utf8");
+        assert.equal(reportMd.includes("Unsigned (Unsigned"), false);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

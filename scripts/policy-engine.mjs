@@ -335,7 +335,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
 
     if (onMissing === "warn") {
       return {
-        passed: true,
+        passed: false,
         blocking: false,
         status: GateStatus.SKIPPED,
         message: `[WARN] ${gateConfig.name} is not configured: ${result.message || "Skipped by policy"}`,
@@ -343,7 +343,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
     }
 
     return {
-      passed: true,
+      passed: false,
       blocking: false,
       status: GateStatus.SKIPPED,
       message: `[INFO] ${gateConfig.name} skipped: ${result.message || "Not configured"}`,
