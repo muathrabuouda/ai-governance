@@ -5,6 +5,16 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.17](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.17) - 2026-12-19
+
+### Fixed
+
+- Rejected zero-test runs in Stage 8 and enforced active-story acceptance criteria verification before verdict generation so deleting all tests or leaving a criterion unverified produces `REJECTED` (#6).
+- Bound `governance exec` gateway records in `agent-execution.log` to current Git `HEAD` and post-execution file SHA-256 so direct edits after an earlier `exec` are blocked by `agent:audit` and `verifyGatewayEnforcement` (#7).
+- Expanded `scripts/scan-secrets.mjs` to scan all non-binary text files across Python, Java, TSX, INI, TOML, and other languages while skipping vendor/build directories, binary extensions, oversized files (> 1 MB), and files containing NUL bytes (#8).
+- Added `governance approvers:add --key=<FPR>` command, printed actionable authorization guidance in `evidence:sign` and `evidence:verify`, and simplified GPG verification failures to a concise single-line diagnostic (#9).
+- Set `passed: false, blocking: false` on skipped/not-configured gates, propagated non-zero exit codes on `new:story`/`new:adr`/`new:threat`, printed the resolved `docs/standards/dependencies.md` path in `check-deps`, prefixed every Stage 1/2 violation with `[FAIL]`, printed Stage 6/7 headers when skipped, and removed `Unsigned (Unsigned (...))` duplication in `report.md` (#10).
+
 ## [v1.02.16](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.16) - 2026-12-17
 
 ### Fixed
