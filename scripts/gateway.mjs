@@ -7,11 +7,49 @@
  * @license MIT
  */
 
-import { spawnSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { canAgentExecuteAction, loadAgentContract } from "./agent-control.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
+
+/**
+ * Computes the SHA-256 hex digest of a file on disk, or "DELETED" if the file does not exist.
+ * Returns null for directories or unreadable paths.
+ *
+ * @param {string} absPath
+ * @returns {string|null}
+ */
+export function computeFileSha256(absPath) {
+  if (!existsSync(absPath)) return "DELETED";
+  try {
+    if (statSync(absPath).isDirectory()) return null;
+    return createHash("sha256").update(readFileSync(absPath)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the current Git HEAD commit SHA for a workspace, or "UNBORN" if no commit exists yet.
+ *
+ * @param {string} [projectRoot]
+ * @returns {string}
+ */
+export function getCurrentHeadSha(projectRoot = process.cwd()) {
+  try {
+    return (
+      execSync("git rev-parse HEAD", {
+        cwd: projectRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || "UNBORN"
+    );
+  } catch {
+    return "UNBORN";
+  }
+}
 
 /**
  * Returns the path to the agent execution audit log.
@@ -42,11 +80,13 @@ export function logAgentExecution(entry, projectRoot = process.cwd()) {
   const action = entry.action || "unknown";
   const target = entry.target || "none";
   const actor = entry.actor || "autonomous_agent";
+  const headPart = entry.head ? ` head=${entry.head}` : "";
+  const shaPart = entry.sha256 ? ` sha256=${entry.sha256}` : "";
   const rule = entry.rule ? ` [Rule: ${entry.rule}]` : "";
   const reason = entry.reason ? ` - ${entry.reason}` : "";
   const exitCode = entry.exitCode !== undefined ? ` [Exit: ${entry.exitCode}]` : "";
 
-  const line = `[${timestamp}] [${status}] actor=${actor} action=${action} target=${target}${rule}${exitCode}${reason}\n`;
+  const line = `[${timestamp}] [${status}] actor=${actor} action=${action} target=${target}${headPart}${shaPart}${rule}${exitCode}${reason}\n`;
 
   try {
     appendFileSync(logFile, line, "utf8");
@@ -324,13 +364,16 @@ export function executeAgentAction(action, target, commandFn = null, context = {
     };
   }
 
-  // Action is permitted: log pre-execution approval
+  // Action is permitted: log pre-execution approval bound to current HEAD
+  const head = getCurrentHeadSha(projectRoot);
+  const isFileAction = ["write", "modify", "delete"].includes(action);
   logAgentExecution(
     {
       action,
       target,
       actor,
       status: "ALLOWED",
+      head,
     },
     projectRoot,
   );
@@ -338,6 +381,7 @@ export function executeAgentAction(action, target, commandFn = null, context = {
   if (typeof commandFn === "function") {
     try {
       const result = commandFn();
+      const sha256 = isFileAction ? computeFileSha256(resolve(projectRoot, target)) : null;
       logAgentExecution(
         {
           action,
@@ -345,6 +389,8 @@ export function executeAgentAction(action, target, commandFn = null, context = {
           actor,
           status: "SUCCESS",
           exitCode: 0,
+          head,
+          sha256,
         },
         projectRoot,
       );
@@ -434,12 +480,14 @@ export function interceptShellCommand(commandString, options = {}) {
     (intentMeta.intent !== "exec" && intentMeta.targets[0] ? intentMeta.targets[0] : commandString);
 
   // Pre-execution checks passed. Execute command via spawnSync
+  const head = getCurrentHeadSha(projectRoot);
   logAgentExecution(
     {
       action: loggedAction,
       target: loggedTarget,
       actor,
       status: "ALLOWED",
+      head,
     },
     projectRoot,
   );
@@ -455,6 +503,9 @@ export function interceptShellCommand(commandString, options = {}) {
   const duration = Date.now() - start;
   const exitCode = spawnRes.status ?? (spawnRes.error ? 1 : 0);
   const status = exitCode === 0 ? "SUCCESS" : "FAILED";
+  const isFileMutation = loggedAction !== "shell_exec" && loggedAction !== "add_dependency";
+  const sha256 =
+    status === "SUCCESS" && isFileMutation ? computeFileSha256(resolve(projectRoot, loggedTarget)) : null;
 
   logAgentExecution(
     {
@@ -463,6 +514,8 @@ export function interceptShellCommand(commandString, options = {}) {
       actor,
       status,
       exitCode,
+      head,
+      sha256,
       reason: `Completed in ${duration}ms`,
     },
     projectRoot,
@@ -512,14 +565,12 @@ export function interceptFileDelete(filePath, deleteFn, context = {}) {
  */
 export function verifyGatewayEnforcement(projectRoot = process.cwd()) {
   const history = getAgentExecutionHistory(projectRoot);
-  const allowedRecords = history.filter((h) => h.status === "ALLOWED" || h.status === "SUCCESS");
-  const allowedTargets = new Set(
-    allowedRecords.map((h) => h.target.replace(/\\/g, "/").replace(/^\.\//, "").trim()),
-  );
+  const successRecords = history.filter((h) => h.status === "SUCCESS" && h.sha256);
+  const currentHead = getCurrentHeadSha(projectRoot);
 
   let gitStatusOutput = "";
   try {
-    gitStatusOutput = execSync("git status --porcelain", {
+    gitStatusOutput = execSync("git status --porcelain -uall", {
       cwd: projectRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -555,19 +606,16 @@ export function verifyGatewayEnforcement(projectRoot = process.cwd()) {
 
     modifiedFiles.push(normFile);
 
-    const isExplicitlyLogged =
-      allowedTargets.has(normFile) ||
-      allowedTargets.has(filePath) ||
-      allowedRecords.some((rec) => {
-        const normTarget = rec.target.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-        return (
-          normTarget === normFile ||
-          (normTarget.endsWith("/") && normFile.startsWith(normTarget)) ||
-          rec.raw.includes(`target=${normFile}`)
-        );
-      });
+    const currentHash = computeFileSha256(resolve(projectRoot, normFile));
+    const matchingRecords = successRecords.filter((rec) => {
+      const normTarget = rec.target.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+      return normTarget === normFile;
+    });
+    const latestRec = matchingRecords.length > 0 ? matchingRecords[matchingRecords.length - 1] : null;
+    const headMatches = !currentHead || currentHead === "UNBORN" || latestRec?.head === currentHead;
+    const hashMatches = Boolean(latestRec && currentHash && latestRec.sha256 === currentHash);
 
-    if (!isExplicitlyLogged) {
+    if (!latestRec || !headMatches || !hashMatches) {
       unloggedFiles.push(normFile);
     }
   }
@@ -583,7 +631,7 @@ export function verifyGatewayEnforcement(projectRoot = process.cwd()) {
 /**
  * Reads and returns parsed log records from the agent execution log.
  * @param {string} [projectRoot]
- * @returns {Array<{ timestamp: string, status: string, actor: string, action: string, target: string, raw: string }>}
+ * @returns {Array<{ timestamp: string, status: string, actor: string, action: string, target: string, head: string|null, sha256: string|null, raw: string }>}
  */
 export function getAgentExecutionHistory(projectRoot = process.cwd()) {
   const logFile = getAgentExecutionLogPath(projectRoot);
@@ -601,6 +649,8 @@ export function getAgentExecutionHistory(projectRoot = process.cwd()) {
         const actorMatch = line.match(/actor=([^\s]+)/);
         const actionMatch = line.match(/action=([^\s]+)/);
         const targetMatch = line.match(/target=([^\s]+)/);
+        const headMatch = line.match(/head=([^\s]+)/);
+        const shaMatch = line.match(/sha256=([^\s]+)/);
 
         return {
           timestamp: timeMatch ? timeMatch[1] : "",
@@ -608,6 +658,8 @@ export function getAgentExecutionHistory(projectRoot = process.cwd()) {
           actor: actorMatch ? actorMatch[1] : "",
           action: actionMatch ? actionMatch[1] : "",
           target: targetMatch ? targetMatch[1] : "",
+          head: headMatch ? headMatch[1] : null,
+          sha256: shaMatch ? shaMatch[1] : null,
           raw: line,
         };
       });

@@ -8,7 +8,8 @@
  */
 
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getGovernanceStateDir } from "./state-guardian.mjs";
 import { getGovernanceDocsRelDir } from "./scaffold.mjs";
@@ -219,7 +220,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
 
   let gitStatusOutput = "";
   try {
-    gitStatusOutput = execSync("git status --porcelain", {
+    gitStatusOutput = execSync("git status --porcelain -uall", {
       cwd: projectRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -233,6 +234,18 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       warnings: [],
       auditedFiles: [],
     };
+  }
+
+  let currentHead = "UNBORN";
+  try {
+    currentHead =
+      execSync("git rev-parse HEAD", {
+        cwd: projectRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || "UNBORN";
+  } catch {
+    currentHead = "UNBORN";
   }
 
   const lines = gitStatusOutput
@@ -338,25 +351,44 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
         isLogged = true;
       } else if (existsSync(logFile)) {
         try {
-          const logContent = readFileSync(logFile, "utf8");
-          // Check for explicit per-file target logging with ALLOWED or SUCCESS status
-          const hasFileTarget =
-            logContent.includes(`target=${normFile}`) || logContent.includes(`target=${filePath}`);
-          if (hasFileTarget) {
-            // Verify that the record for this target is ALLOWED or SUCCESS
-            const lines = logContent.split("\n");
-            for (const logLine of lines) {
-              if (
-                (logLine.includes(`target=${normFile}`) || logLine.includes(`target=${filePath}`)) &&
-                (logLine.includes("[ALLOWED]") || logLine.includes("[SUCCESS]"))
-              ) {
-                isLogged = true;
-                break;
-              }
+          const absTarget = resolve(projectRoot, normFile);
+          let currentFileHash = "DELETED";
+          if (existsSync(absTarget) && !statSync(absTarget).isDirectory()) {
+            currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
+          }
+
+          // Bind gateway authorization strictly to current HEAD and current working-tree file SHA-256.
+          // An earlier exec record (from a previous commit or before a direct edit) cannot authorize new changes.
+          const logLines = readFileSync(logFile, "utf8")
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(Boolean);
+
+          let latestMatch = null;
+          for (const logLine of logLines) {
+            if (!logLine.includes("[SUCCESS]")) continue;
+            const targetMatch = logLine.match(/target=([^\s]+)/);
+            if (!targetMatch) continue;
+            const loggedTarget = normalizeRelPath(targetMatch[1]);
+            if (loggedTarget !== normFile) continue;
+
+            const headMatch = logLine.match(/head=([^\s]+)/);
+            const shaMatch = logLine.match(/sha256=([^\s]+)/);
+            latestMatch = {
+              head: headMatch ? headMatch[1] : null,
+              sha256: shaMatch ? shaMatch[1] : null,
+            };
+          }
+
+          if (latestMatch && latestMatch.sha256) {
+            const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
+            const hashMatches = latestMatch.sha256 === currentFileHash;
+            if (headMatches && hashMatches) {
+              isLogged = true;
             }
           }
         } catch {
-          // Unreadable log
+          // Unreadable log or target file -> fail-closed
         }
       }
       if (!isLogged && contract.strictMode) {

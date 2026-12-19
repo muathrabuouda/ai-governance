@@ -2636,5 +2636,98 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("gateway binds execution records to file SHA-256 and HEAD, blocking direct edits after exec (#7)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-7-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "src", "modules", "booking"), { recursive: true });
+        writeFileSync(join(tempDir, "src", "modules", "booking", "index.ts"), "export {};\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Authorized write via governance exec -> passes audit & enforcement
+        const exec1 = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=write",
+            "--target=src/modules/booking/refund.ts",
+            "--",
+            "echo // v1 > src/modules/booking/refund.ts",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(exec1.status, 0, `exec1 failed: ${exec1.stderr}`);
+        assert.equal(auditAgentChanges(tempDir).passed, true);
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, true);
+
+        // 2. Direct edit on the same HEAD (after exec) changes SHA-256 -> blocked
+        writeFileSync(
+          join(tempDir, "src", "modules", "booking", "refund.ts"),
+          "// tampered directly\n",
+          "utf8",
+        );
+        const auditSameHeadTamper = auditAgentChanges(tempDir);
+        assert.equal(auditSameHeadTamper.passed, false);
+        assert.ok(auditSameHeadTamper.violations.some((v) => v.includes("GATEWAY VIOLATION")));
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, false);
+
+        // 3. Re-authorize via exec and commit -> HEAD advances
+        const exec2 = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=write",
+            "--target=src/modules/booking/refund.ts",
+            "--",
+            "echo // v2 > src/modules/booking/refund.ts",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(exec2.status, 0);
+        assert.equal(auditAgentChanges(tempDir).passed, true);
+        execSync("git add src/modules/booking/refund.ts", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "feat: add refund"', { cwd: tempDir });
+
+        // 4. Direct edit in a new commit cycle -> blocked (stale HEAD + changed SHA-256)
+        writeFileSync(
+          join(tempDir, "src", "modules", "booking", "refund.ts"),
+          "// bypass after commit\n",
+          "utf8",
+        );
+        const auditAfterCommit = auditAgentChanges(tempDir);
+        assert.equal(auditAfterCommit.passed, false);
+        assert.ok(auditAfterCommit.violations.some((v) => v.includes("GATEWAY VIOLATION")));
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, false);
+
+        // 5. Fresh exec in new commit cycle -> passes cleanly
+        const exec3 = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=modify",
+            "--target=src/modules/booking/refund.ts",
+            "--",
+            "echo // v3 > src/modules/booking/refund.ts",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(exec3.status, 0);
+        assert.equal(auditAgentChanges(tempDir).passed, true);
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, true);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
