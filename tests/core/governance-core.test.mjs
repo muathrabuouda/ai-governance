@@ -53,6 +53,8 @@ import {
   formatTraceabilityTerminal,
   parseTestReport,
   parseTestRunnerOutput,
+  parseTestSummaryCount,
+  auditActiveStoryCriteriaVerification,
   saveExecutionTestReport,
   CriteriaLifecycle,
 } from "../../scripts/traceability.mjs";
@@ -2540,6 +2542,96 @@ What we protect: x
         const traceOut = formatTraceabilityTerminal(matrix, "1");
         assert.equal(traceOut.includes("[VERIFIED]"), false);
         assert.match(traceOut, /Threat Model:\s+\[FAIL\]/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("parseTestSummaryCount and auditActiveStoryCriteriaVerification reject 0 tests and missing criterion 1.2 (#6)", () => {
+      assert.equal(parseTestSummaryCount("TAP version 13\n# tests 0\n# pass 0\n"), 0);
+      assert.equal(parseTestSummaryCount("ℹ tests 0\nℹ pass 0\n"), 0);
+      assert.equal(parseTestSummaryCount("collected 0 items\n"), 0);
+      assert.equal(parseTestSummaryCount("ℹ tests 4\nℹ pass 4\n"), null);
+
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-6-"));
+      try {
+        const docsDir = join(tempDir, "docs");
+        const foundationDir = join(docsDir, "foundation");
+        const lifecycleDir = join(docsDir, "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        const testsDir = join(tempDir, "tests");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+        mkdirSync(testsDir, { recursive: true });
+
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel appointment\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Specification
+### Story 1: Cancel appointment
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Active booking | User cancels | Booking cancelled |
+| 1.2 | Already cancelled | User cancels | Returns 409 |
+| 1.3 | Foreign booking | User cancels | Returns 403 |
+`,
+          "utf8",
+        );
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1: Cancel appointment
+What we protect: Appointment ownership.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Foreign cancel | Owner check | cancel.test.mjs |
+`,
+          "utf8",
+        );
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        // 1. All tests deleted (0 tests) -> audit fails and names 1.1, 1.2, 1.3
+        const emptyMatrix = buildTraceabilityMatrix(tempDir, { testResults: [] });
+        const zeroAudit = auditActiveStoryCriteriaVerification(emptyMatrix, tempDir);
+        assert.equal(zeroAudit.ok, false);
+        assert.match(zeroAudit.violations[0], /1\.1.*1\.2.*1\.3/);
+
+        // 2. Only 1.1 and 1.3 pass (1.2 test deleted) -> audit rejects and specifically names 1.2
+        writeFileSync(
+          join(testsDir, "cancel.test.mjs"),
+          `// @story 1
+test("1.1 cancels active", () => {});
+test("1.3 foreign returns 403", () => {});
+`,
+          "utf8",
+        );
+        const partialMatrix = buildTraceabilityMatrix(tempDir, {
+          testResults: [
+            { name: "1.1 cancels active", status: "passed", duration: 2 },
+            { name: "1.3 foreign returns 403", status: "passed", duration: 2 },
+          ],
+        });
+        const partialAudit = auditActiveStoryCriteriaVerification(partialMatrix, tempDir);
+        assert.equal(partialAudit.ok, false);
+        assert.match(partialAudit.violations[0], /1\.2/);
+
+        // 3. All 3 criteria covered and passing -> audit passes cleanly
+        writeFileSync(
+          join(testsDir, "cancel.test.mjs"),
+          `// @story 1
+test("1.1 cancels active", () => {});
+test("1.2 already cancelled returns 409", () => {});
+test("1.3 foreign returns 403", () => {});
+`,
+          "utf8",
+        );
+        const fullMatrix = buildTraceabilityMatrix(tempDir, {
+          testResults: [
+            { name: "1.1 cancels active", status: "passed", duration: 2 },
+            { name: "1.2 already cancelled returns 409", status: "passed", duration: 2 },
+            { name: "1.3 foreign returns 403", status: "passed", duration: 2 },
+          ],
+        });
+        assert.equal(auditActiveStoryCriteriaVerification(fullMatrix, tempDir).ok, true);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

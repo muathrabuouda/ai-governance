@@ -210,6 +210,90 @@ export function parseTestRunnerOutput(rawOutput) {
 }
 
 /**
+ * Inspects raw test runner output for explicit zero-test summaries across
+ * Node.js (--test), Jest/Vitest, Pytest, and Pest/PHPUnit.
+ *
+ * @param {string} rawOutput
+ * @returns {number|null} 0 if an explicit zero-test summary was detected, otherwise null
+ */
+export function parseTestSummaryCount(rawOutput) {
+  if (!rawOutput || typeof rawOutput !== "string") return null;
+  const esc = String.fromCharCode(27);
+  const ansiRegex = new RegExp(`${esc}\\[[0-9;]*[a-zA-Z]`, "g");
+  const clean = rawOutput.replace(ansiRegex, "");
+
+  const zeroPatterns = [
+    /(?:^|\n)\s*(?:#|ℹ|i)\s+tests\s+0\b/i,
+    /\bTests:\s+0\s+total\b/i,
+    /\bTest Files\s+0\b/i,
+    /\bNo test files found\b/i,
+    /\bcollected\s+0\s+items\b/i,
+    /\bno tests ran\b/i,
+    /\bTests:\s+0\b/i,
+    /\bNo tests executed\b/i,
+  ];
+
+  for (const re of zeroPatterns) {
+    if (re.test(clean)) return 0;
+  }
+  return null;
+}
+
+/**
+ * Audits active (approved, non-deprecated, listed in progress.md) stories in the traceability matrix
+ * to ensure every acceptance criterion is bound to a test and passed in the live test run.
+ *
+ * @param {Record<string, object>} matrix
+ * @param {string} [projectRoot]
+ * @returns {{ ok: boolean, violations: string[] }}
+ */
+export function auditActiveStoryCriteriaVerification(matrix, projectRoot = process.cwd()) {
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const progressPath = resolve(projectRoot, `${docsRel}/lifecycle/progress.md`);
+  if (!existsSync(progressPath)) {
+    return { ok: true, violations: [] };
+  }
+
+  const activeStories = new Set();
+  try {
+    const progressText = readFileSync(progressPath, "utf8");
+    for (const m of progressText.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
+      activeStories.add(m[1]);
+    }
+  } catch {
+    return { ok: true, violations: [] };
+  }
+
+  const violations = [];
+  for (const storyNum of activeStories) {
+    const entry = matrix[storyNum];
+    if (!entry || entry.isDeprecated || !entry.isApproved || !entry.hasSpec) continue;
+
+    const trace = entry.criteriaTraceability || entry.semanticVerification;
+    if (!trace || trace.totalCriteria === 0) continue;
+
+    const passedSet = new Set(trace.passedCriteria || []);
+    const allIds = Object.keys(trace.criteriaLifecycle || {});
+    const missingIds = allIds.length > 0 ? allIds.filter((id) => !passedSet.has(id)) : [];
+
+    if (missingIds.length > 0) {
+      violations.push(
+        `Story ${storyNum}: unverified acceptance criteria (${missingIds.join(", ")}) — ${trace.passedCriteria.length}/${trace.totalCriteria} passed.`,
+      );
+    } else if (!trace.fullyPassed) {
+      violations.push(
+        `Story ${storyNum}: acceptance criteria verification incomplete (${trace.passedCriteria.length}/${trace.totalCriteria} passed).`,
+      );
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+  };
+}
+
+/**
  * Persists normalized test execution results to .governance/evidence/test-results.json
  * so traceability matrix verification can promote bound criteria to TESTED/PASSED.
  *
@@ -419,7 +503,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const failedCriteria = [];
     const criteriaLifecycle = {};
 
-    if (criteriaIds.length > 0 && tests.length > 0) {
+    if (criteriaIds.length > 0) {
       for (const cId of criteriaIds) {
         const escapedId = cId.replace(".", "\\.");
         const mentionRegex = new RegExp(`\\b${escapedId}\\b`, "i");

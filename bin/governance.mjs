@@ -46,6 +46,8 @@ import {
   buildTraceabilityMatrix,
   formatTraceabilityTerminal,
   parseTestRunnerOutput,
+  parseTestSummaryCount,
+  auditActiveStoryCriteriaVerification,
   saveExecutionTestReport,
 } from "../scripts/traceability.mjs";
 import {
@@ -503,7 +505,22 @@ const COMMANDS = {
           if (parsedStackTests.length > 0) {
             capturedTests.push(...parsedStackTests);
           }
-          const g = evaluateGate("test_suite", res, policy);
+
+          // Fail-closed: a test runner exiting 0 with 0 executed tests must never pass Stage 8
+          let effectiveTestRes = res;
+          if (res.passed && parsedStackTests.length === 0 && parseTestSummaryCount(rawCombined) === 0) {
+            console.error(
+              `   [FAIL] Test Suite (${st.name}) executed 0 tests! Deleting or emptying test suites is prohibited.`,
+            );
+            effectiveTestRes = {
+              ...res,
+              passed: false,
+              status: GateStatus.FAILED,
+              message: `Test Suite (${st.name}) reported 0 executed tests`,
+            };
+          }
+
+          const g = evaluateGate("test_suite", effectiveTestRes, policy);
           lastTestGate = g;
           if (!g.passed && g.blocking) failed = true;
         }
@@ -579,9 +596,26 @@ const COMMANDS = {
         ...g9,
       });
 
-      // 10. Generate Verdict and Traceability Matrix Evidence
+      // 10. Build Traceability Matrix & Enforce Active Story Criteria Verification before Final Verdict
+      const traceabilityMatrix = buildTraceabilityMatrix(process.cwd());
+      const criteriaTraceAudit = auditActiveStoryCriteriaVerification(traceabilityMatrix, process.cwd());
+      if (!criteriaTraceAudit.ok) {
+        for (const v of criteriaTraceAudit.violations) {
+          console.error(`   [FAIL] Criteria Traceability: ${v}`);
+        }
+        gateResults.push({
+          key: "criteria_traceability",
+          name: "Acceptance Criteria Test Verification",
+          required: true,
+          status: GateStatus.FAILED,
+          passed: false,
+          blocking: true,
+          message: criteriaTraceAudit.violations.join("; "),
+        });
+        failed = true;
+      }
+
       const verdict = generateVerdict({ gateResults, policy, stacks, startTime }, process.cwd());
-      buildTraceabilityMatrix(process.cwd());
 
       console.log(`\n================================================================`);
       console.log(`   GOVERNANCE VERDICT: [${verdict.verdict}]`);
