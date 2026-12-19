@@ -37,11 +37,34 @@ export const SECRET_RULES = [
   ["Database connection URI with credentials", /(postgres|mysql|mongodb|redis):\/\/[^:\s]+:[^@\s]+@/i],
 ];
 
-const SKIP = new Set(["node_modules", ".git", "dist", "coverage", ".governance"]);
+const SKIP = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "coverage",
+  ".governance",
+  "vendor",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "target",
+  ".gradle",
+  ".next",
+  ".nuxt",
+  ".cache",
+  "out",
+]);
+const BINARY_EXTENSIONS =
+  /\.(?:png|jpe?g|gif|webp|ico|bmp|svgz|pdf|zip|tar|gz|bz2|xz|7z|rar|woff2?|ttf|eot|otf|mp3|mp4|wav|ogg|webm|mov|avi|exe|dll|so|dylib|class|jar|war|pyc|pyo|wasm|bin|dat|db|sqlite3?|lockb)$/i;
+const MAX_SCAN_FILE_BYTES = 1024 * 1024; // 1 MB
 const ALLOW = /scan-secrets|\.test\.ts$/; // the scanner and its fixtures may contain patterns
 
 /**
  * Recursively yields scannable text and environment file paths inside a directory.
+ * Scans all text files across languages (Python, Java, TSX, Go, Rust, INI, TOML, etc.)
+ * while skipping build/vendor directories, known binary extensions, and oversized files.
+ *
  * @param {string} dir
  * @returns {Generator<string>}
  */
@@ -50,12 +73,19 @@ function* walkScannableFiles(dir) {
     for (const name of readdirSync(dir)) {
       if (SKIP.has(name)) continue;
       const p = join(dir, name);
-      if (statSync(p).isDirectory()) yield* walkScannableFiles(p);
-      else if (
-        /\.(ts|js|mjs|json|md|ya?ml|env|sh|txt|php|blade\.php|vue|kt|gradle)$/.test(name) ||
-        name.startsWith(".env")
-      )
+      const st = statSync(p);
+      if (st.isDirectory()) {
+        yield* walkScannableFiles(p);
+      } else if (st.isFile()) {
+        // Always include .env* files even before extension filtering
+        if (name.startsWith(".env")) {
+          yield p;
+          continue;
+        }
+        if (BINARY_EXTENSIONS.test(name)) continue;
+        if (st.size > MAX_SCAN_FILE_BYTES) continue;
         yield p;
+      }
     }
   } catch {
     // Directory might be inaccessible
@@ -87,7 +117,13 @@ export function scanSecretsInDirectory(targetDir) {
     }
     if (ALLOW.test(f)) continue;
     try {
-      readFileSync(f, "utf8")
+      const rawBuf = readFileSync(f);
+      // Skip binary files containing NUL bytes in the first 8 KB
+      const probeLen = Math.min(rawBuf.length, 8192);
+      if (rawBuf.subarray(0, probeLen).includes(0)) continue;
+
+      rawBuf
+        .toString("utf8")
         .split("\n")
         .forEach((line, i) => {
           if (allowlistPatterns.some((pattern) => pattern.test(line))) return;

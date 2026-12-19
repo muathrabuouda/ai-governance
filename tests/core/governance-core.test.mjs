@@ -2729,5 +2729,36 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("scanSecretsInDirectory scans Python, Java, TSX, INI, and TS files while skipping binary files (#8)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-8-"));
+      try {
+        // Dynamically construct a synthetic AWS key so the test file itself has no literal secret
+        const fakeAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+        writeFileSync(join(tempDir, "a.py"), `AWS_KEY = "${fakeAws}"\n`, "utf8");
+        writeFileSync(join(tempDir, "b.tsx"), `export const k = "${fakeAws}";\n`, "utf8");
+        writeFileSync(join(tempDir, "C.java"), `class C { String k = "${fakeAws}"; }\n`, "utf8");
+        writeFileSync(join(tempDir, "c.ini"), `key=${fakeAws}\n`, "utf8");
+        writeFileSync(join(tempDir, "d.ts"), `export const k = "${fakeAws}";\n`, "utf8");
+
+        // Binary file with NUL bytes must be skipped cleanly without false positives
+        writeFileSync(join(tempDir, "blob.custom"), Buffer.from([0x00, 0x01, 0x02, ...Buffer.from(fakeAws)]));
+
+        const findings = scanSecretsInDirectory(tempDir);
+        for (const expectedFile of ["a.py", "b.tsx", "C.java", "c.ini", "d.ts"]) {
+          assert.ok(
+            findings.some((f) => f.includes(expectedFile) && f.includes(":1:") && f.includes("AWS")),
+            `Expected AWS finding in ${expectedFile}, got: ${JSON.stringify(findings)}`,
+          );
+        }
+        assert.equal(
+          findings.some((f) => f.includes("blob.custom")),
+          false,
+          "Binary files containing NUL bytes must be skipped",
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
