@@ -597,10 +597,127 @@ export function resolveGpgBinary(projectRoot = process.cwd()) {
 }
 
 /**
+ * Registers an authorized GPG key fingerprint in .governance/authorized-approvers.json.
+ * Preserves existing approver entries and allowedGitHubActors when updating the file.
+ *
+ * @param {string} keyFingerprint - 16 to 40 hex character GPG key ID or full fingerprint
+ * @param {string} [projectRoot]
+ * @returns {{ added: boolean, alreadyPresent: boolean, fingerprint: string|null, path: string, error: string|null }}
+ */
+export function registerAuthorizedApprover(keyFingerprint, projectRoot = process.cwd()) {
+  const govDir = resolve(projectRoot, ".governance");
+  const authFile = resolve(govDir, "authorized-approvers.json");
+  const normalized = String(keyFingerprint || "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+
+  if (!/^[A-F0-9]{16,40}$/.test(normalized)) {
+    return {
+      added: false,
+      alreadyPresent: false,
+      fingerprint: null,
+      path: authFile,
+      error:
+        "Invalid GPG key fingerprint. Provide 16 to 40 hexadecimal characters (e.g. from 'gpg --list-secret-keys --keyid-format=long').",
+    };
+  }
+
+  if (!existsSync(govDir)) {
+    mkdirSync(govDir, { recursive: true });
+  }
+
+  let data = {
+    allowedKeyFingerprints: [],
+    allowedGitHubActors: [],
+  };
+
+  if (existsSync(authFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(authFile, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = {
+          ...parsed,
+          allowedKeyFingerprints: Array.isArray(parsed.allowedKeyFingerprints)
+            ? parsed.allowedKeyFingerprints
+            : [],
+        };
+      }
+    } catch (err) {
+      return {
+        added: false,
+        alreadyPresent: false,
+        fingerprint: normalized,
+        path: authFile,
+        error: `Existing authorized-approvers.json is invalid JSON: ${err.message}`,
+      };
+    }
+  }
+
+  const alreadyPresent = data.allowedKeyFingerprints.some(
+    (k) => String(k).replace(/\s+/g, "").toUpperCase() === normalized,
+  );
+  if (!alreadyPresent) {
+    data.allowedKeyFingerprints.push(normalized);
+  }
+
+  writeFileSync(authFile, JSON.stringify(data, null, 2) + "\n", "utf8");
+  return {
+    added: true,
+    alreadyPresent,
+    fingerprint: normalized,
+    path: authFile,
+    error: null,
+  };
+}
+
+/**
+ * Formats raw GPG subprocess errors into a concise, human-readable single-line diagnostic.
+ * Prevents dumping verbose "Command failed: gpg ..." multi-line output.
+ *
+ * @param {any} err
+ * @returns {string}
+ */
+export function formatConciseGpgError(err) {
+  const combined = [err?.stdout, err?.stderr, err?.message]
+    .filter((v) => v !== undefined && v !== null)
+    .map((v) => String(v))
+    .join("\n");
+
+  const badSigLine = combined.match(/gpg:\s+BAD signature from\s+"([^"]+)"/i);
+  if (badSigLine) {
+    return `BAD signature from "${badSigLine[1]}"`;
+  }
+
+  const gnupgBadSig = combined.match(/\[GNUPG:\]\s+BADSIG\s+([A-Fa-f0-9]+)\s+([^\r\n]+)/);
+  if (gnupgBadSig) {
+    return `BAD signature from ${gnupgBadSig[2].trim()} (key ${gnupgBadSig[1]})`;
+  }
+
+  const noPubKey = combined.match(/\[GNUPG:\]\s+NO_PUBKEY\s+([A-Fa-f0-9]+)/);
+  if (noPubKey) {
+    return `public key not found (${noPubKey[1]})`;
+  }
+
+  const gpgDiagnostic = combined
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => /^gpg:\s+/i.test(l) && !/Signature made/i.test(l) && !/using\s+\w+\s+key/i.test(l));
+  if (gpgDiagnostic) {
+    return gpgDiagnostic.replace(/^gpg:\s+/i, "");
+  }
+
+  const firstLine = String(err?.message || "GPG verification failed")
+    .split(/\r?\n/)[0]
+    .replace(/^Command failed:\s*/i, "")
+    .trim();
+  return firstLine || "GPG verification failed";
+}
+
+/**
  * Cryptographically signs a verdict file using GPG detached signature.
  * @param {string} [projectRoot]
  * @param {{ keyId?: string }} [options]
- * @returns {{ signed: boolean, signaturePath: string|null, error: string|null }}
+ * @returns {{ signed: boolean, signaturePath: string|null, signerKey?: string|null, authorized?: boolean, verificationError?: string|null, error: string|null }}
  */
 export function signVerdict(projectRoot = process.cwd(), options = {}) {
   const evidenceDir = getEvidenceDir(projectRoot);
@@ -636,6 +753,23 @@ export function signVerdict(projectRoot = process.cwd(), options = {}) {
 
     // Verify newly created signature and update report.md with real-time attestation
     const sigVerification = verifyEvidenceSignature(projectRoot);
+    let resolvedSignerKey = sigVerification.signerKey || targetKey || null;
+
+    // If authorized-approvers.json is missing, extract actual signer fingerprint from GPG for guidance
+    if (!resolvedSignerKey) {
+      try {
+        const probeOut = execSync(`${gpgBin} --batch --status-fd 1 --verify "${sigPath}" "${verdictPath}"`, {
+          cwd: projectRoot,
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+        });
+        const match = probeOut.match(/\[GNUPG:\]\s+VALIDSIG\s+([A-Fa-f0-9]+)/);
+        if (match) resolvedSignerKey = match[1];
+      } catch {
+        // Non-fatal probe
+      }
+    }
+
     if (sigVerification.verified) {
       try {
         const rawVerdict = JSON.parse(readFileSync(verdictPath, "utf8"));
@@ -661,14 +795,16 @@ export function signVerdict(projectRoot = process.cwd(), options = {}) {
     return {
       signed: true,
       signaturePath: sigPath,
-      signerKey: sigVerification.signerKey || null,
+      signerKey: resolvedSignerKey,
+      authorized: sigVerification.verified,
+      verificationError: sigVerification.error,
       error: null,
     };
   } catch (err) {
     return {
       signed: false,
       signaturePath: null,
-      error: err.message,
+      error: formatConciseGpgError(err),
     };
   }
 }
@@ -771,7 +907,7 @@ export function verifyEvidenceSignature(projectRoot = process.cwd()) {
       verified: false,
       signerName: null,
       signerKey: null,
-      error: `gpg_verification_failed: ${err.message}`,
+      error: `gpg_verification_failed: ${formatConciseGpgError(err)}`,
     };
   }
 }

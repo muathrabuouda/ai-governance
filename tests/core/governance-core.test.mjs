@@ -47,6 +47,8 @@ import {
   formatVerdictTerminal,
   verifyEvidenceSignature,
   verifyVerdictIntegrity,
+  registerAuthorizedApprover,
+  formatConciseGpgError,
 } from "../../scripts/verdict-engine.mjs";
 import {
   buildTraceabilityMatrix,
@@ -2756,6 +2758,46 @@ test("1.3 foreign returns 403", () => {});
           false,
           "Binary files containing NUL bytes must be skipped",
         );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("approvers:add registers authorized GPG keys and formatConciseGpgError simplifies GPG failures (#9)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-9-"));
+      try {
+        // 1. Reject short / invalid fingerprint
+        const invalidRes = registerAuthorizedApprover("short", tempDir);
+        assert.equal(invalidRes.added, false);
+        assert.match(invalidRes.error || "", /Invalid GPG key fingerprint/i);
+
+        // 2. Register valid 40-char fingerprint via CLI
+        const fpr = "173E65E275BE3CD344241ECC0F2E74E6E851065E";
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const cliRes = spawnSync(process.execPath, [cliBin, "approvers:add", `--key=${fpr}`], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(cliRes.status, 0, `approvers:add failed: ${cliRes.stderr}`);
+        assert.match(cliRes.stdout, /Registered authorized approver key/i);
+
+        const authJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "authorized-approvers.json"), "utf8"),
+        );
+        assert.ok(authJson.allowedKeyFingerprints.includes(fpr));
+
+        // 3. Re-registering same fingerprint is idempotent
+        const dupRes = registerAuthorizedApprover(fpr.toLowerCase(), tempDir);
+        assert.equal(dupRes.added, true);
+        assert.equal(dupRes.alreadyPresent, true);
+
+        // 4. Concise GPG error formatting strips raw "Command failed: gpg ..." noise
+        const rawErr = new Error(
+          'Command failed: "C:\\Program Files\\Git\\usr\\bin\\gpg.exe" --batch --status-fd 1 --verify verdict.json.asc verdict.json\ngpg: Signature made Fri\ngpg: BAD signature from "Jane Doe <jane@example.com>" [ultimate]',
+        );
+        const concise = formatConciseGpgError(rawErr);
+        assert.equal(concise, 'BAD signature from "Jane Doe <jane@example.com>"');
+        assert.equal(concise.includes("Command failed:"), false);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

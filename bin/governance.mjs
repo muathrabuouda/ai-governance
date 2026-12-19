@@ -41,6 +41,7 @@ import {
   formatVerdictTerminal,
   signVerdict,
   verifyVerdictIntegrity,
+  registerAuthorizedApprover,
 } from "../scripts/verdict-engine.mjs";
 import {
   buildTraceabilityMatrix,
@@ -645,6 +646,38 @@ const COMMANDS = {
       }
     },
   },
+  "approvers:add": {
+    description:
+      "Register an authorized GPG key fingerprint for evidence/spec verification: governance approvers:add --key=<FPR>",
+    action: () => {
+      const keyArg =
+        args
+          .find((a) => a.startsWith("--key="))
+          ?.replace("--key=", "")
+          .trim() || args.find((a) => !a.startsWith("-"))?.trim();
+
+      if (!keyArg) {
+        console.error("Usage: governance approvers:add --key=<GPG_KEY_FINGERPRINT>");
+        process.exit(1);
+      }
+
+      const res = registerAuthorizedApprover(keyArg, process.cwd());
+      if (!res.added) {
+        console.error(`[FAIL] ${res.error}`);
+        process.exit(1);
+      }
+
+      if (res.alreadyPresent) {
+        console.log(
+          `[INFO] Approver key ${res.fingerprint} is already registered in .governance/authorized-approvers.json`,
+        );
+      } else {
+        console.log(
+          `[PASS] Registered authorized approver key ${res.fingerprint} in .governance/authorized-approvers.json`,
+        );
+      }
+    },
+  },
   "evidence:sign": {
     description:
       "Cryptographically sign verdict.json with GPG private key: governance evidence:sign [--key=<keyId>]",
@@ -656,6 +689,13 @@ const COMMANDS = {
       const res = signVerdict(process.cwd(), { keyId: keyArg });
       if (res.signed) {
         console.log(`[PASS] Evidence successfully signed with GPG detached signature: ${res.signaturePath}`);
+        if (!res.authorized) {
+          const hintKey = res.signerKey || "<KEY_FINGERPRINT>";
+          console.warn(
+            `[WARN] Signature created, but 'governance evidence:verify' will fail until this key is authorized (${res.verificationError || "unregistered_key"}).`,
+          );
+          console.warn(`[HINT] Register your signing key with: governance approvers:add --key=${hintKey}`);
+        }
       } else {
         console.error(`[FAIL] Evidence signing failed: ${res.error}`);
         process.exit(1);
@@ -694,6 +734,19 @@ const COMMANDS = {
         for (const v of res.violations) {
           console.error(`[FAIL] ${v}`);
         }
+      }
+
+      if (
+        res.signaturePresent &&
+        !res.signatureVerified &&
+        (res.signatureError === "missing_authorized_approvers_file" ||
+          res.signatureError === "no_authorized_approvers_configured" ||
+          String(res.signatureError || "").startsWith("unauthorized_signing_key"))
+      ) {
+        const hintKey = res.signerKey || "<KEY_FINGERPRINT>";
+        console.error(
+          `[HINT] Authorize the signing key in .governance/authorized-approvers.json:\n       governance approvers:add --key=${hintKey}`,
+        );
       }
       console.log(`================================================================\n`);
 
@@ -1078,6 +1131,7 @@ ${Object.entries(COMMANDS)
       "verdict",
       "evidence:sign",
       "evidence:verify",
+      "approvers:add",
       "trace",
       "audit:git",
       "audit:design",
