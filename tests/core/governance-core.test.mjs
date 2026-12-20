@@ -3209,5 +3209,38 @@ test("1.1 passes", () => { assert.equal(1, 1); });
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance new:story 1 replaces template placeholder on fresh init and refuses duplicate real story (#16)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-16-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const initRes = spawnSync(process.execPath, [cliBin, "init", "My Clinic"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(initRes.status, 0);
+
+        // First new:story 1 replaces {{STORY_1_TITLE}} placeholder
+        const firstAdd = spawnSync(process.execPath, [cliBin, "new:story", "1", "Cancel an appointment"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(firstAdd.status, 0, `new:story 1 failed: ${firstAdd.stderr}`);
+
+        const specContent = readFileSync(join(tempDir, "docs", "foundation", "02-spec.md"), "utf8");
+        assert.match(specContent, /### Story 1: Cancel an appointment/);
+        assert.equal(specContent.includes("{{STORY_1_TITLE}}"), false);
+        assert.equal(specContent.includes("{{CRITERION_1_1_GIVEN}}"), false);
+
+        // Second new:story 1 MUST be refused now that Story 1 has real content
+        const secondAdd = spawnSync(process.execPath, [cliBin, "new:story", "1", "Another title"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(secondAdd.status, 1, "Duplicate real Story 1 must exit with code 1");
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

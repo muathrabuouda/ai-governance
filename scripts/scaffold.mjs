@@ -198,8 +198,50 @@ export function initDocs(
 }
 
 /**
+ * Formats a Prettier-compliant User Story & Acceptance Criteria block matching 02-spec.template.md.
+ *
+ * @param {number|string} storyNumber
+ * @param {string} title
+ * @returns {string}
+ */
+function formatStoryBlock(storyNumber, title) {
+  const rows = [
+    ["ID", "Given", "When", "Then"],
+    [
+      `${storyNumber}.1`,
+      "Valid initial state and prerequisites met",
+      "User triggers the action",
+      "Operation succeeds and state transitions",
+    ],
+    [
+      `${storyNumber}.2`,
+      "Invalid or malformed inputs",
+      "User attempts submission",
+      "Request is rejected with a specific domain error",
+    ],
+  ];
+  const widths = [0, 1, 2, 3].map((col) => Math.max(...rows.map((r) => r[col].length), 3));
+  const padRow = (r) => `| ${r.map((cell, i) => cell.padEnd(widths[i])).join(" | ")} |`;
+  const sepRow = `| ${widths.map((w) => `:${"-".repeat(w - 1)}`).join(" | ")} |`;
+
+  return [
+    `### Story ${storyNumber}: ${title}`,
+    "",
+    "**As a** [user role or system actor],  ",
+    "**I want to** [action or capability desired],  ",
+    "**So that** [business value or operational benefit achieved].",
+    "",
+    padRow(rows[0]),
+    sepRow,
+    padRow(rows[1]),
+    padRow(rows[2]),
+  ].join("\n");
+}
+
+/**
  * Adds a new story to the specification in docs/foundation/02-spec.md.
- * Checks for duplicate story numbers to prevent accidental overwrites or duplicate entries.
+ * Replaces unfilled template placeholder stories ({{STORY_N_TITLE}}), while refusing
+ * to overwrite real stories that already have non-placeholder titles.
  * @param {number|string} storyNumber
  * @param {string} title
  * @param {string} [targetDocsDir]
@@ -212,33 +254,34 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
   }
 
   let currentContent = readFileSync(specPath, "utf8");
+  const formattedStory = formatStoryBlock(storyNumber, title);
 
-  // Prevent duplicate story definition
-  const storyPattern = new RegExp(`###\\s+Story\\s+${storyNumber}\\b`, "i");
-  if (storyPattern.test(currentContent)) {
-    console.error(`\n[ERROR] Story ${storyNumber} already exists in "${specPath}". Use a new story number.`);
-    return false;
+  // Replace unfilled template placeholder story (e.g. "### Story 1: {{STORY_1_TITLE}}") in place
+  const placeholderRegex = new RegExp(
+    `###\\s+Story\\s+${storyNumber}\\s*:\\s*\\{\\{[^}]+\\}\\}[\\s\\S]*?(?=\\r?\\n---\\r?\\n|\\r?\\n###\\s+Story\\s+|\\r?\\n##\\s+|$)`,
+    "i",
+  );
+
+  if (placeholderRegex.test(currentContent)) {
+    currentContent = currentContent.replace(placeholderRegex, formattedStory);
+    writeFileSync(specPath, currentContent, "utf8");
+    console.log(
+      `\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") replaced placeholder in foundation/02-spec.md`,
+    );
+  } else {
+    // Prevent duplicate real story definition
+    const storyPattern = new RegExp(`###\\s+Story\\s+${storyNumber}\\b`, "i");
+    if (storyPattern.test(currentContent)) {
+      console.error(
+        `\n[ERROR] Story ${storyNumber} already exists in "${specPath}". Use a new story number.`,
+      );
+      return false;
+    }
+
+    currentContent += `\n---\n\n${formattedStory}\n`;
+    writeFileSync(specPath, currentContent, "utf8");
+    console.log(`\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") appended to foundation/02-spec.md`);
   }
-
-  const storyBlock = `
----
-
-### Story ${storyNumber}: ${title}
-**As a** [user role or system actor],  
-**I want to** [action or capability desired],  
-**So that** [business value or operational benefit achieved].
-
-#### Acceptance Criteria
-
-| ID | Given | When | Then |
-| :--- | :--- | :--- | :--- |
-| ${storyNumber}.1 | Valid initial state and prerequisites met | User triggers the action | Operation succeeds and state transitions |
-| ${storyNumber}.2 | Invalid or malformed inputs | User attempts submission | Request is rejected with a specific domain error |
-`;
-
-  currentContent += storyBlock;
-  writeFileSync(specPath, currentContent, "utf8");
-  console.log(`\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") appended to foundation/02-spec.md`);
 
   // Update lifecycle/progress.md
   const progressPath = resolve(targetDocsDir, "lifecycle", "progress.md");
