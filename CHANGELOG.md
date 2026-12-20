@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.18](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.18) - 2026-12-20
+
+### Fixed
+
+- Enforced Active Execution Gateway and staged Git index SHA-256 checks across all Git porcelain status codes (`MM`, `AM`, `RM`, `R`, `C`, `AD`, `UU`, etc.), including both old and new paths on renames (#11).
+- Persisted `threatModelRequired` in `buildTraceabilityMatrix()` and updated `governance trace` to display `[INFO] Not required (story not active in progress.md)` instead of a false `[FAIL]` when a story is not active in `progress.md` (#12).
+- Extended `scripts/traceability.mjs` to recognize `ac_<story>_<n>` test names (`ac_1_1`, `ac_2_3`, `ac_4_1`, etc.) for story linking, criteria binding, and live test result matching on `golden-project` and downstream projects (#13).
+
 ## [v1.02.17](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.17) - 2026-12-19
 
 ### Fixed
