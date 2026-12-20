@@ -448,10 +448,12 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
 
     const threatFile = resolve(threatDir, `story-${storyNum}.md`);
     const threatFileExists = existsSync(threatFile);
-    const threatValidation = validateThreatModelFile(threatFile, storyNum, docsRel);
+    const threatModelRequired = threatFileExists || activeProgressStories.has(String(storyNum));
+    const threatValidation = threatModelRequired
+      ? validateThreatModelFile(threatFile, storyNum, docsRel)
+      : { ok: false, reason: null };
     const hasThreatModel = threatValidation.ok;
     const threatModelReason = threatValidation.ok ? null : threatValidation.reason;
-    const threatModelRequired = threatFileExists || activeProgressStories.has(String(storyNum));
 
     const regexTags = [
       new RegExp(`@story\\s+${storyNum}\\b`, "i"),
@@ -664,6 +666,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
       deprecationReason: isDeprecated ? state.deprecatedStories[storyNum].reason : null,
       supersededBy: isDeprecated ? state.deprecatedStories[storyNum].supersededBy : null,
       hasThreatModel,
+      threatModelRequired,
       threatModelPath: hasThreatModel ? `${docsRel}/lifecycle/threat-model/story-${storyNum}.md` : null,
       threatModelReason,
       implementations,
@@ -714,9 +717,14 @@ export function formatTraceabilityTerminal(matrix, filterStory) {
     lines.push(
       `  - Criteria Lock:  ${item.isApproved ? `[PASS] Locked (${item.criteriaHash?.slice(0, 10)}...)` : "[WARN] Not approved"}`,
     );
-    lines.push(
-      `  - Threat Model:   ${item.hasThreatModel ? `[PASS] ${item.threatModelPath}` : item.isDeprecated ? "[INFO] Waived (deprecated)" : `[FAIL] ${item.threatModelReason || "Missing"}`}`,
-    );
+    const threatDisplay = item.hasThreatModel
+      ? `[PASS] ${item.threatModelPath}`
+      : item.isDeprecated
+        ? "[INFO] Waived (deprecated)"
+        : item.threatModelRequired === false
+          ? "[INFO] Not required (story not active in progress.md)"
+          : `[FAIL] ${item.threatModelReason || "Missing"}`;
+    lines.push(`  - Threat Model:   ${threatDisplay}`);
 
     if (item.implementations.length > 0) {
       lines.push(`  - Code Artifacts: ${item.implementations.join(", ")}`);

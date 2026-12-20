@@ -2985,5 +2985,44 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("trace shows Threat Model as not required when story is approved but not active in progress.md (#12)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-12-"));
+      try {
+        const foundationDir = join(tempDir, "docs", "foundation");
+        const lifecycleDir = join(tempDir, "docs", "lifecycle");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(lifecycleDir, { recursive: true });
+
+        // Story 1 is approved in 02-spec.md, NOT listed as active in progress.md, and has no threat model file
+        writeFileSync(join(lifecycleDir, "progress.md"), "# Progress\n\nNo active stories yet.\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Spec
+### Story 1: List available slots
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Doctor has slots | Patient queries | Free slots returned |
+`,
+          "utf8",
+        );
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        // verifyThreatModelCoverage passes (agreeing that no threat model is required)
+        assert.equal(verifyThreatModelCoverage(tempDir).ok, true);
+
+        // buildTraceabilityMatrix & formatTraceabilityTerminal must agree and NOT claim Story 1 is active
+        const matrix = buildTraceabilityMatrix(tempDir);
+        assert.equal(matrix["1"].threatModelRequired, false);
+        assert.equal(matrix["1"].threatModelReason, null);
+
+        const traceOut = formatTraceabilityTerminal(matrix, "1");
+        assert.match(traceOut, /Threat Model:\s+\[INFO\] Not required \(story not active in progress\.md\)/);
+        assert.equal(traceOut.includes("is active in progress.md"), false);
+        assert.equal(traceOut.includes("Threat Model:   [FAIL]"), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
