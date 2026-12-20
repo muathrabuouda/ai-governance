@@ -448,9 +448,10 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
 
     const threatFile = resolve(threatDir, `story-${storyNum}.md`);
     const threatFileExists = existsSync(threatFile);
-    const threatModelRequired = threatFileExists || activeProgressStories.has(String(storyNum));
+    const inProgress = activeProgressStories.has(String(storyNum));
+    const threatModelRequired = !isDeprecated && (isApproved || threatFileExists || inProgress);
     const threatValidation = threatModelRequired
-      ? validateThreatModelFile(threatFile, storyNum, docsRel)
+      ? validateThreatModelFile(threatFile, storyNum, docsRel, { inProgress })
       : { ok: false, reason: null };
     const hasThreatModel = threatValidation.ok;
     const threatModelReason = threatValidation.ok ? null : threatValidation.reason;
@@ -728,7 +729,7 @@ export function formatTraceabilityTerminal(matrix, filterStory) {
       : item.isDeprecated
         ? "[INFO] Waived (deprecated)"
         : item.threatModelRequired === false
-          ? "[INFO] Not required (story not active in progress.md)"
+          ? "[INFO] Not required (story not approved or active)"
           : `[FAIL] ${item.threatModelReason || "Missing"}`;
     lines.push(`  - Threat Model:   ${threatDisplay}`);
 

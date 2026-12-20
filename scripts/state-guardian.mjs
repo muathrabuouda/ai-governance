@@ -1409,14 +1409,17 @@ function isStubOrTrivialCell(cell) {
  * @param {string} threatFile - Absolute path to story-<n>.md
  * @param {string|number} storyNum
  * @param {string} [docsRel]
+ * @param {{ inProgress?: boolean }} [options]
  * @returns {{ ok: boolean, reason: string|null }}
  */
-export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs") {
+export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs", options = {}) {
   const relLabel = `${docsRel}/lifecycle/threat-model/story-${storyNum}.md`;
   if (!existsSync(threatFile)) {
+    const sourceDesc =
+      options.inProgress === false ? "is approved in .governance/state.json" : "is active in progress.md";
     return {
       ok: false,
-      reason: `Story ${storyNum} is active in progress.md but missing a STRIDE Threat Model at ${relLabel}`,
+      reason: `Story ${storyNum} ${sourceDesc} but missing a STRIDE Threat Model at ${relLabel}`,
     };
   }
 
@@ -1580,9 +1583,7 @@ export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
   const violations = [];
   const waived = [];
 
-  if (!existsSync(progressPath)) return { ok: true, violations: [], waived: [] };
-
-  // Load documented waivers if present
+  // Load state and documented waivers
   const state = loadGovernanceState(projectRoot);
   const waiversFile = resolve(getGovernanceStateDir(projectRoot), "waivers.json");
   let externalWaivers = {};
@@ -1599,11 +1600,25 @@ export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
     ...(externalWaivers.threatModelWaivers || {}),
   };
 
-  const progressContent = readFileSync(progressPath, "utf8");
-  const storyMatches = progressContent.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi);
+  // Collect all stories requiring threat models:
+  // 1) Stories listed in docs/lifecycle/progress.md
+  // 2) All approved, non-deprecated stories locked in .governance/state.json (storyHashes)
+  const progressStories = new Set();
+  if (existsSync(progressPath)) {
+    const progressContent = readFileSync(progressPath, "utf8");
+    for (const match of progressContent.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
+      progressStories.add(match[1]);
+    }
+  }
 
-  for (const match of storyMatches) {
-    const storyNum = match[1];
+  const approvedStories = new Set(Object.keys(state.storyHashes || {}));
+  const requiredStories = [...new Set([...progressStories, ...approvedStories])].sort(
+    (a, b) => Number(a) - Number(b),
+  );
+
+  if (requiredStories.length === 0) return { ok: true, violations: [], waived: [] };
+
+  for (const storyNum of requiredStories) {
     const threatFile = resolve(threatDir, `story-${storyNum}.md`);
 
     // If deprecated, skip threat model check with note
@@ -1617,7 +1632,9 @@ export function verifyThreatModelCoverage(projectRoot = process.cwd()) {
       continue;
     }
 
-    const validation = validateThreatModelFile(threatFile, storyNum, docsRel);
+    const validation = validateThreatModelFile(threatFile, storyNum, docsRel, {
+      inProgress: progressStories.has(storyNum),
+    });
     if (!validation.ok && validation.reason) {
       violations.push(validation.reason);
     }

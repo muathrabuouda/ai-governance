@@ -1208,9 +1208,11 @@ test("verifies criteria 1.1 and 1.2", () => {});
       const tempDir = mkdtempSync(join(tmpdir(), "gov-lifecycle-test-"));
       try {
         const docsDir = join(tempDir, "docs", "foundation");
+        const threatDir = join(tempDir, "docs", "lifecycle", "threat-model");
         const testsDir = join(tempDir, "tests");
         const srcDir = join(tempDir, "src");
         mkdirSync(docsDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
         mkdirSync(testsDir, { recursive: true });
         mkdirSync(srcDir, { recursive: true });
 
@@ -1223,6 +1225,16 @@ test("verifies criteria 1.1 and 1.2", () => {});
 | 1.2 | Invalid actor | Token verified | Denied |
 `;
         writeFileSync(join(docsDir, "02-spec.md"), specContent, "utf8");
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1: Identity Gateway
+What we protect: Actor identity tokens.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Forged token | Signature check | story1.test.ts |
+`,
+          "utf8",
+        );
 
         // Implementation file
         writeFileSync(join(srcDir, "story-1-gateway.ts"), "// Story 1 implementation\n", "utf8");
@@ -2986,7 +2998,7 @@ test("1.3 foreign returns 403", () => {});
       }
     });
 
-    test("trace shows Threat Model as not required when story is approved but not active in progress.md (#12)", () => {
+    test("trace shows Threat Model as not required when story is draft and not active in progress.md (#12)", () => {
       const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-12-"));
       try {
         const foundationDir = join(tempDir, "docs", "foundation");
@@ -2994,7 +3006,7 @@ test("1.3 foreign returns 403", () => {});
         mkdirSync(foundationDir, { recursive: true });
         mkdirSync(lifecycleDir, { recursive: true });
 
-        // Story 1 is approved in 02-spec.md, NOT listed as active in progress.md, and has no threat model file
+        // Story 1 is a DRAFT (not yet approved in state.json), NOT listed as active in progress.md, and has no threat model file
         writeFileSync(join(lifecycleDir, "progress.md"), "# Progress\n\nNo active stories yet.\n", "utf8");
         writeFileSync(
           join(foundationDir, "02-spec.md"),
@@ -3006,9 +3018,8 @@ test("1.3 foreign returns 403", () => {});
 `,
           "utf8",
         );
-        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
 
-        // verifyThreatModelCoverage passes (agreeing that no threat model is required)
+        // verifyThreatModelCoverage passes (agreeing that no threat model is required for a draft story)
         assert.equal(verifyThreatModelCoverage(tempDir).ok, true);
 
         // buildTraceabilityMatrix & formatTraceabilityTerminal must agree and NOT claim Story 1 is active
@@ -3017,7 +3028,7 @@ test("1.3 foreign returns 403", () => {});
         assert.equal(matrix["1"].threatModelReason, null);
 
         const traceOut = formatTraceabilityTerminal(matrix, "1");
-        assert.match(traceOut, /Threat Model:\s+\[INFO\] Not required \(story not active in progress\.md\)/);
+        assert.match(traceOut, /Threat Model:\s+\[INFO\] Not required \(story not approved or active\)/);
         assert.equal(traceOut.includes("is active in progress.md"), false);
         assert.equal(traceOut.includes("Threat Model:   [FAIL]"), false);
       } finally {
@@ -3284,6 +3295,62 @@ test("1.1 passes", () => { assert.equal(1, 1); });
           0,
           `02-spec.md failed prettier --check:\n${prettierCheck.stdout}\n${prettierCheck.stderr}`,
         );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("threat model gate enforces coverage for approved stories in state.json even when absent from progress.md (#18)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-18-"));
+      try {
+        const foundationDir = join(tempDir, "docs", "foundation");
+        const lifecycleDir = join(tempDir, "docs", "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+
+        // progress.md does NOT list Story 1
+        writeFileSync(join(lifecycleDir, "progress.md"), "# Progress\n\nNo checklist items.\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Spec
+### Story 1: Cancel appointment
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Active booking | User cancels | Booking cancelled |
+`,
+          "utf8",
+        );
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        // 1. Approved story not in progress.md and missing threat model -> MUST FAIL Stage 2
+        const missingCheck = verifyThreatModelCoverage(tempDir);
+        assert.equal(missingCheck.ok, false);
+        assert.match(missingCheck.violations[0], /Story 1.*missing a STRIDE Threat Model/i);
+
+        const matrixMissing = buildTraceabilityMatrix(tempDir);
+        assert.equal(matrixMissing["1"].threatModelRequired, true);
+        assert.equal(matrixMissing["1"].hasThreatModel, false);
+
+        // 2. Adding a filled STRIDE threat model -> Stage 2 PASSES
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1: Cancel appointment
+What we protect: Appointment ownership and state integrity.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Another patient cancels booking | Verify patient owner ID | cancel.test.ts |
+`,
+          "utf8",
+        );
+        assert.equal(verifyThreatModelCoverage(tempDir).ok, true);
+
+        // 3. Deprecated story without a threat model -> NOT required (passes with 0 violations)
+        rmSync(join(threatDir, "story-1.md"), { force: true });
+        assert.equal(deprecateStory("1", "Superseded by Story 2", "Human Approver", tempDir), true);
+        const deprecatedCheck = verifyThreatModelCoverage(tempDir);
+        assert.equal(deprecatedCheck.ok, true);
+        assert.equal(deprecatedCheck.violations.length, 0);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
