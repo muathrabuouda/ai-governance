@@ -458,6 +458,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const regexTags = [
       new RegExp(`@story\\s+${storyNum}\\b`, "i"),
       new RegExp(`Story\\s+${storyNum}\\b`, "i"),
+      new RegExp(`\\bac[_-]${storyNum}[_.]\\d+\\b`, "i"),
     ];
 
     const implementations = [];
@@ -508,12 +509,17 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     if (criteriaIds.length > 0) {
       for (const cId of criteriaIds) {
         const escapedId = cId.replace(".", "\\.");
-        const mentionRegex = new RegExp(`\\b${escapedId}\\b`, "i");
+        const underscoreId = cId.replace(".", "_");
+        const criterionToken = `(?:(?:AC[-_])?${escapedId}|ac[_-]${underscoreId})`;
+        const mentionRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
         const testBindingRegex = new RegExp(
-          `(?:test|it|describe|context|suite|def\\s+test_)\\s*\\([\\s\\S]*?['"\`][\\s\\S]*?\\b(?:AC-)?${escapedId}\\b`,
+          `(?:test|it|describe|context|suite|def\\s+test_)\\s*\\([\\s\\S]*?['"\`][\\s\\S]*?\\b${criterionToken}\\b`,
           "i",
         );
-        const tagRegex = new RegExp(`(?:\\[(?:AC-)?|@covers?\\s+|@criteria\\s+)${escapedId}\\b`, "i");
+        const tagRegex = new RegExp(
+          `(?:\\[(?:AC[-_])?|@covers?\\s+|@criteria\\s+)(?:${escapedId}|ac[_-]${underscoreId})\\b`,
+          "i",
+        );
 
         let hasMention = false;
         let hasBinding = false;
@@ -547,7 +553,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
 
         // Live test execution report inspection
         if (testExecutions.length > 0) {
-          const runRegex = new RegExp(`(?:AC-)?${escapedId}\\b`, "i");
+          const runRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
           const executed = testExecutions.find((t) => runRegex.test(t.name));
           if (executed) {
             matchedTest = executed.name;

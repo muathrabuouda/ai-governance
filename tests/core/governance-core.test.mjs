@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
@@ -3020,6 +3020,48 @@ test("1.3 foreign returns 403", () => {});
         assert.match(traceOut, /Threat Model:\s+\[INFO\] Not required \(story not active in progress\.md\)/);
         assert.equal(traceOut.includes("is active in progress.md"), false);
         assert.equal(traceOut.includes("Threat Model:   [FAIL]"), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("trace links ac_<story>_<n> tests and binds criteria on golden-project (#13)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-13-"));
+      try {
+        const goldenSrc = join(process.cwd(), "golden-project");
+        cpSync(goldenSrc, tempDir, {
+          recursive: true,
+          filter: (src) => !src.includes("node_modules") && !src.includes(".governance"),
+        });
+
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+
+        const matrix = buildTraceabilityMatrix(tempDir, {
+          testResults: [
+            { name: "ac_1_1: 8 slots tomorrow, 3 taken -> 5 shown", status: "passed", duration: 3 },
+            { name: "ac_1_2: no slot on Friday", status: "passed", duration: 2 },
+          ],
+        });
+
+        // Story 1: tests/scheduling/available.test.ts linked, 2/2 bound and passed
+        const s1Tests = matrix["1"].tests.map((p) => p.replace(/\\/g, "/"));
+        assert.ok(s1Tests.includes("tests/scheduling/available.test.ts"), `Got tests: ${s1Tests.join(", ")}`);
+        assert.deepEqual(matrix["1"].criteriaTraceability.boundCriteria, ["1.1", "1.2"]);
+        assert.deepEqual(matrix["1"].criteriaTraceability.passedCriteria, ["1.1", "1.2"]);
+
+        // Story 2: book.test.ts + sms-contract.test.ts linked, 3/3 bound
+        const s2Tests = matrix["2"].tests.map((p) => p.replace(/\\/g, "/"));
+        assert.ok(s2Tests.includes("tests/booking/book.test.ts"), `Got tests: ${s2Tests.join(", ")}`);
+        assert.ok(
+          s2Tests.includes("tests/adapters/sms-contract.test.ts"),
+          `Got tests: ${s2Tests.join(", ")}`,
+        );
+        assert.deepEqual(matrix["2"].criteriaTraceability.boundCriteria, ["2.1", "2.2", "2.3"]);
+
+        // Story 4: cancel.test.ts linked, 2/2 bound
+        const s4Tests = matrix["4"].tests.map((p) => p.replace(/\\/g, "/"));
+        assert.ok(s4Tests.includes("tests/booking/cancel.test.ts"), `Got tests: ${s4Tests.join(", ")}`);
+        assert.deepEqual(matrix["4"].criteriaTraceability.boundCriteria, ["4.1", "4.2"]);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
