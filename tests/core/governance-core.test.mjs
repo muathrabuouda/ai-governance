@@ -3090,5 +3090,124 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance check closing line distinguishes REQUIRES_REVIEW from APPROVED (#15)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-15-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        const foundationDir = join(tempDir, "docs", "foundation");
+        const lifecycleDir = join(tempDir, "docs", "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        const standardsDir = join(tempDir, "docs", "standards");
+        const testsDir = join(tempDir, "tests");
+        mkdirSync(foundationDir, { recursive: true });
+        mkdirSync(threatDir, { recursive: true });
+        mkdirSync(standardsDir, { recursive: true });
+        mkdirSync(testsDir, { recursive: true });
+
+        writeFileSync(
+          join(standardsDir, "dependencies.md"),
+          "# Approved Dependencies\n| Package | Version | License |\n| :--- | :--- | :--- |\n",
+          "utf8",
+        );
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Basic check\n", "utf8");
+        writeFileSync(
+          join(foundationDir, "02-spec.md"),
+          `# Spec
+### Story 1: Basic check
+| ID | Given | When | Then |
+| :-- | :-- | :-- | :-- |
+| 1.1 | Input valid | Run check | Passes |
+`,
+          "utf8",
+        );
+        writeFileSync(
+          join(threatDir, "story-1.md"),
+          `# Threat model — story 1
+What we protect: Check integrity.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Unverified caller | Auth token check | basic.test.mjs |
+`,
+          "utf8",
+        );
+        writeFileSync(
+          join(testsDir, "basic.test.mjs"),
+          `// @story 1
+import test from "node:test";
+import assert from "node:assert/strict";
+test("1.1 passes", () => { assert.equal(1, 1); });
+`,
+          "utf8",
+        );
+
+        // 1. No linter configured -> verdict is REQUIRES_REVIEW, exit 0, closing line must NOT say "All active verification gates passed!"
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({
+            name: "tmp-check-15",
+            version: "1.0.0",
+            scripts: {
+              format: 'node -e "process.exit(0)"',
+              test: "node --test tests/basic.test.mjs",
+            },
+          }),
+          "utf8",
+        );
+        writeFileSync(join(tempDir, "package-lock.json"), "{}", "utf8");
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+        const reviewRun = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          reviewRun.status,
+          0,
+          `check REQUIRES_REVIEW failed: ${reviewRun.stderr}\n${reviewRun.stdout}`,
+        );
+        assert.match(reviewRun.stdout, /GOVERNANCE VERDICT:\s+\[REQUIRES_REVIEW\]/);
+        assert.match(reviewRun.stdout, /Required gates passed\..*human review.*Static Analysis/i);
+        assert.equal(reviewRun.stdout.includes("All active verification gates passed!"), false);
+
+        // 2. Add lint script -> verdict is APPROVED, exit 0, closing line says "All active verification gates passed!"
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({
+            name: "tmp-check-15",
+            version: "1.0.0",
+            scripts: {
+              format: 'node -e "process.exit(0)"',
+              lint: 'node -e "process.exit(0)"',
+              test: "node --test tests/basic.test.mjs",
+            },
+          }),
+          "utf8",
+        );
+        const approvedRun = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          approvedRun.status,
+          0,
+          `check APPROVED failed: ${approvedRun.stderr}\n${approvedRun.stdout}`,
+        );
+        assert.match(approvedRun.stdout, /GOVERNANCE VERDICT:\s+\[APPROVED\]/);
+        assert.match(approvedRun.stdout, /All active verification gates passed!/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

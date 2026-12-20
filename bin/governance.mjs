@@ -638,6 +638,22 @@ const COMMANDS = {
         console.error(`\n[FAIL] GOVERNANCE FAILED: One or more required policy gates failed!`);
         console.error(`       Fix violations before committing or pushing code.\n`);
         process.exit(1);
+      } else if (verdict.verdict === "REQUIRES_REVIEW") {
+        const reviewGates = gateResults
+          .filter(
+            (g) =>
+              g.status === GateStatus.REQUIRES_REVIEW ||
+              (g.status === GateStatus.SKIPPED && g.message?.includes("[WARN]")),
+          )
+          .map((g) => g.name || g.key);
+        if (reviewGates.length > 0) {
+          console.log(
+            `\n[PASS] Required gates passed. ${reviewGates.length} gate${reviewGates.length === 1 ? "" : "s"} need${reviewGates.length === 1 ? "s" : ""} human review: ${reviewGates.join(", ")}\n`,
+          );
+        } else {
+          console.log(`\n[PASS] Required gates passed (${verdict.summary}).\n`);
+        }
+        process.exit(0);
       } else {
         console.log(`\n[PASS] GOVERNANCE PASSED: All active verification gates passed!\n`);
         process.exit(0);
