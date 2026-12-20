@@ -3242,5 +3242,51 @@ test("1.1 passes", () => { assert.equal(1, 1); });
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance new:story 3 inserts inside section 4 before section 5 and passes prettier --check (#17)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-17-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const initRes = spawnSync(process.execPath, [cliBin, "init", "My Clinic"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(initRes.status, 0);
+
+        const addRes = spawnSync(process.execPath, [cliBin, "new:story", "3", "Cancel an appointment"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(addRes.status, 0, `new:story 3 failed: ${addRes.stderr}`);
+
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        const specContent = readFileSync(specPath, "utf8");
+        const idxSec4 = specContent.indexOf("## 4.");
+        const idxStory3 = specContent.indexOf("### Story 3: Cancel an appointment");
+        const idxSec5 = specContent.indexOf("## 5.");
+
+        assert.ok(idxSec4 !== -1, "Section 4 heading must exist");
+        assert.ok(idxStory3 !== -1, "Story 3 heading must exist");
+        assert.ok(idxSec5 !== -1, "Section 5 heading must exist");
+        assert.ok(
+          idxSec4 < idxStory3 && idxStory3 < idxSec5,
+          `Expected Story 3 (${idxStory3}) between Section 4 (${idxSec4}) and Section 5 (${idxSec5})`,
+        );
+
+        // Output spec file must pass Prettier formatting check
+        const prettierBin = join(process.cwd(), "node_modules", "prettier", "bin", "prettier.cjs");
+        const prettierCheck = spawnSync(process.execPath, [prettierBin, "--check", specPath], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+        });
+        assert.equal(
+          prettierCheck.status,
+          0,
+          `02-spec.md failed prettier --check:\n${prettierCheck.stdout}\n${prettierCheck.stderr}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

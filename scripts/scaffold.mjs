@@ -278,9 +278,34 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
       return false;
     }
 
-    currentContent += `\n---\n\n${formattedStory}\n`;
+    // Insert at the end of Section 4 (before the next "## " section, e.g. "## 5. Non-Functional Requirements")
+    const section4Match = currentContent.match(/^##\s+4\b[^\r\n]*/m);
+    let insertedInSection4 = false;
+
+    if (section4Match && section4Match.index !== undefined) {
+      const afterSection4Start = section4Match.index + section4Match[0].length;
+      const tail = currentContent.slice(afterSection4Start);
+      const nextHeadingMatch = tail.match(/\r?\n(##\s+[^\r\n]+)/);
+
+      if (nextHeadingMatch && nextHeadingMatch.index !== undefined) {
+        const insertPos = afterSection4Start + nextHeadingMatch.index;
+        const beforeRaw = currentContent.slice(0, insertPos).trimEnd();
+        const afterRaw = currentContent.slice(insertPos).replace(/^\r?\n+/, "");
+        const needsLeadingHr = !beforeRaw.endsWith("---");
+        const prefix = needsLeadingHr ? "\n\n---\n\n" : "\n\n";
+        currentContent = `${beforeRaw}${prefix}${formattedStory}\n\n---\n\n${afterRaw}`;
+        insertedInSection4 = true;
+      }
+    }
+
+    if (!insertedInSection4) {
+      currentContent = `${currentContent.trimEnd()}\n\n---\n\n${formattedStory}\n`;
+    }
+
     writeFileSync(specPath, currentContent, "utf8");
-    console.log(`\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") appended to foundation/02-spec.md`);
+    console.log(
+      `\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") ${insertedInSection4 ? "inserted into Section 4 of" : "appended to"} foundation/02-spec.md`,
+    );
   }
 
   // Update lifecycle/progress.md
