@@ -5,6 +5,16 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.19](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.19) - 2026-12-21
+
+### Fixed
+
+- Reported `[CREATED]` instead of `[UPDATED]` in `governance init` for files that did not previously exist, reserving `[UPDATED]` for `--force` overwrites (#14).
+- Updated `governance check` closing line to accurately report gates needing human review when verdict is `REQUIRES_REVIEW`, reserving `"All active verification gates passed!"` for `APPROVED` (#15).
+- Allowed `governance new:story <n>` to replace unfilled template placeholder stories (`{{STORY_N_TITLE}}`) on freshly initialized projects while still refusing duplicate real stories (#16).
+- Inserted new stories created by `governance new:story` at the end of Section 4 (`## 4. User Stories & Acceptance Criteria`) before `## 5.` using Prettier-compliant template formatting (#17).
+- Enforced Stage 2 STRIDE Threat Model coverage for all approved, non-deprecated stories in `.governance/state.json` (in addition to `progress.md`), aligned `governance trace`, and added STRIDE threat models for repository Stories 1, 3, and 4 (#18).
+
 ## [v1.02.18](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.18) - 2026-12-20
 
 ### Fixed
