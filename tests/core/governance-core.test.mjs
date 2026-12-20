@@ -2878,5 +2878,112 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("gateway blocks partly staged MM, AM, and RM files while allowing fresh governance exec + git add (#11)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-11-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        writeFileSync(join(tempDir, "src", "refund.mjs"), "export const r = 1;\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // Commit an initial legitimate exec edit to src/refund.mjs (mirroring #11 steps)
+        const execInit = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=modify",
+            "--target=src/refund.mjs",
+            "--",
+            "echo export const r = 2; > src/refund.mjs",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execInit.status, 0);
+        execSync("git add src/refund.mjs", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "feat: update refund"', { cwd: tempDir });
+
+        // 1. Status MM: direct edit staged + second direct edit unstaged -> MUST be BLOCKED
+        writeFileSync(join(tempDir, "src", "refund.mjs"), "export const r = 2;\n// a\n", "utf8");
+        execSync("git add src/refund.mjs", { cwd: tempDir });
+        writeFileSync(join(tempDir, "src", "refund.mjs"), "export const r = 2;\n// a\n// b\n", "utf8");
+        const mmStatus = execSync("git status --porcelain", { cwd: tempDir, encoding: "utf8" });
+        assert.match(mmStatus, /^MM src\/refund\.mjs/m);
+
+        const mmAudit = auditAgentChanges(tempDir);
+        assert.equal(mmAudit.passed, false);
+        assert.ok(
+          mmAudit.violations.some((v) => v.includes("GATEWAY VIOLATION") && v.includes("src/refund.mjs")),
+        );
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, false);
+
+        // Reset MM
+        execSync("git reset --hard HEAD", { cwd: tempDir });
+
+        // 2. Status AM: direct new file staged + direct edit unstaged -> MUST be BLOCKED
+        writeFileSync(join(tempDir, "src", "new-file.mjs"), "// a\n", "utf8");
+        execSync("git add src/new-file.mjs", { cwd: tempDir });
+        writeFileSync(join(tempDir, "src", "new-file.mjs"), "// a\n// b\n", "utf8");
+        const amStatus = execSync("git status --porcelain", { cwd: tempDir, encoding: "utf8" });
+        assert.match(amStatus, /^AM src\/new-file\.mjs/m);
+
+        const amAudit = auditAgentChanges(tempDir);
+        assert.equal(amAudit.passed, false);
+        assert.ok(
+          amAudit.violations.some((v) => v.includes("GATEWAY VIOLATION") && v.includes("src/new-file.mjs")),
+        );
+
+        // Reset AM
+        execSync("git reset --hard HEAD", { cwd: tempDir });
+        rmSync(join(tempDir, "src", "new-file.mjs"), { force: true });
+
+        // 3. Status RM: direct git mv + direct edit unstaged -> MUST be BLOCKED on both old and new paths
+        execSync("git mv src/refund.mjs src/refund-renamed.mjs", { cwd: tempDir });
+        writeFileSync(join(tempDir, "src", "refund-renamed.mjs"), "export const r = 99;\n", "utf8");
+        const rmStatus = execSync("git status --porcelain", { cwd: tempDir, encoding: "utf8" });
+        assert.match(rmStatus, /^RM src\/refund\.mjs -> src\/refund-renamed\.mjs/m);
+
+        const rmAudit = auditAgentChanges(tempDir);
+        assert.equal(rmAudit.passed, false);
+        assert.ok(rmAudit.violations.some((v) => v.includes("src/refund.mjs")));
+        assert.ok(rmAudit.violations.some((v) => v.includes("src/refund-renamed.mjs")));
+
+        // Reset RM
+        execSync("git reset --hard HEAD", { cwd: tempDir });
+
+        // 4. Legitimate governance exec right before git add -> MUST PASS
+        const execGood = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=modify",
+            "--target=src/refund.mjs",
+            "--",
+            "echo export const r = 3; > src/refund.mjs",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execGood.status, 0);
+        execSync("git add src/refund.mjs", { cwd: tempDir });
+        const goodAudit = auditAgentChanges(tempDir);
+        assert.equal(
+          goodAudit.passed,
+          true,
+          `Expected legitimate staged exec edit to pass, got: ${goodAudit.violations.join("; ")}`,
+        );
+        assert.equal(verifyGatewayEnforcement(tempDir).enforced, true);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

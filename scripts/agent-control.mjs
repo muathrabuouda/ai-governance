@@ -160,6 +160,130 @@ function normalizeRelPath(path) {
 }
 
 /**
+ * Removes surrounding double quotes from a Git porcelain path if present.
+ * @param {string} rawPath
+ * @returns {string}
+ */
+function unquoteGitPath(rawPath) {
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/**
+ * Computes acceptable SHA-256 hashes for a staged Git index blob (or "DELETED").
+ * On Windows with core.autocrlf=true, Git normalizes CRLF -> LF when staging;
+ * returning both the exact index blob hash and its CRLF counterpart avoids false positives
+ * for legitimate `governance exec` writes while still rejecting any content tampering.
+ *
+ * @param {string} projectRoot
+ * @param {string} normFile
+ * @param {boolean} isStagedDelete
+ * @returns {string[]|null}
+ */
+function getStagedFileHashes(projectRoot, normFile, isStagedDelete) {
+  if (isStagedDelete) return ["DELETED"];
+  try {
+    const buf = execSync(`git show ":0:${normFile}"`, {
+      cwd: projectRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const exactHash = createHash("sha256").update(buf).digest("hex");
+    const hashes = [exactHash];
+    if (process.platform === "win32" && !buf.includes(0) && !buf.includes(0x0d) && buf.includes(0x0a)) {
+      const crlfBuf = Buffer.from(buf.toString("binary").replace(/\n/g, "\r\n"), "binary");
+      hashes.push(createHash("sha256").update(crlfBuf).digest("hex"));
+    }
+    return hashes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `git status --porcelain -uall` output into normalized per-path change descriptors
+ * without stripping the leading index status column. Expands renames/copies (`old -> new`)
+ * into both source and destination entries so neither path can bypass governance checks.
+ *
+ * @param {string} gitStatusOutput
+ * @returns {Array<{
+ *   filePath: string,
+ *   indexStatus: string,
+ *   workTreeStatus: string,
+ *   statusCode: string,
+ *   isStaged: boolean,
+ *   isStagedDelete: boolean,
+ *   hasWorkTreeChange: boolean,
+ *   isDeleted: boolean,
+ *   isModified: boolean
+ * }>}
+ */
+function parsePorcelainStatusEntries(gitStatusOutput) {
+  const entries = [];
+  const rawLines = gitStatusOutput.split(/\r?\n/).filter((l) => l.length >= 4);
+
+  for (const line of rawLines) {
+    const indexStatus = line[0];
+    const workTreeStatus = line[1];
+    const statusCode = `${indexStatus}${workTreeStatus}`.trim() || "??";
+    const rawPathPart = line.slice(3).trim();
+
+    if ((indexStatus === "R" || indexStatus === "C") && rawPathPart.includes(" -> ")) {
+      const [rawOld, rawNew] = rawPathPart.split(" -> ");
+      const oldPath = unquoteGitPath(rawOld);
+      const newPath = unquoteGitPath(rawNew);
+
+      if (indexStatus === "R") {
+        entries.push({
+          filePath: oldPath,
+          indexStatus: "D",
+          workTreeStatus: " ",
+          statusCode,
+          isStaged: true,
+          isStagedDelete: true,
+          hasWorkTreeChange: false,
+          isDeleted: true,
+          isModified: false,
+        });
+      }
+
+      entries.push({
+        filePath: newPath,
+        indexStatus: "A",
+        workTreeStatus,
+        statusCode,
+        isStaged: true,
+        isStagedDelete: false,
+        hasWorkTreeChange: workTreeStatus !== " ",
+        isDeleted: workTreeStatus === "D",
+        isModified: workTreeStatus === "M",
+      });
+      continue;
+    }
+
+    const filePath = unquoteGitPath(rawPathPart);
+    const isStaged = indexStatus !== " " && indexStatus !== "?";
+    const hasWorkTreeChange = workTreeStatus !== " ";
+
+    entries.push({
+      filePath,
+      indexStatus,
+      workTreeStatus,
+      statusCode,
+      isStaged,
+      isStagedDelete: indexStatus === "D",
+      hasWorkTreeChange,
+      isDeleted: indexStatus === "D" || workTreeStatus === "D",
+      isModified: indexStatus === "M" || workTreeStatus === "M",
+    });
+  }
+
+  return entries;
+}
+
+/**
  * Checks whether a relative path refers to a test file.
  * @param {string} relPath
  * @returns {boolean}
@@ -248,14 +372,11 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     currentHead = "UNBORN";
   }
 
-  const lines = gitStatusOutput
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const entries = parsePorcelainStatusEntries(gitStatusOutput);
 
-  for (const line of lines) {
-    const statusCode = line.slice(0, 2).trim();
-    const filePath = line.slice(2).trim();
+  for (const entry of entries) {
+    const { filePath, statusCode, isStaged, isStagedDelete, hasWorkTreeChange, isDeleted, isModified } =
+      entry;
     const normEntry = normalizeRelPath(filePath);
 
     // Ignore internally generated governance evidence artifacts (e.g. agent-execution.log, verdict.json, report.md)
@@ -276,7 +397,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     }
 
     // 2. Check Test Deletions & Existing Test Modifications (test_addition_only)
-    if (contract.forbiddenActions.deleteTestFiles && (statusCode === "D" || statusCode === "MD")) {
+    if (contract.forbiddenActions.deleteTestFiles && isDeleted) {
       if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
@@ -285,10 +406,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       }
     }
 
-    if (
-      contract.forbiddenActions.modifyExistingTestFiles !== false &&
-      (statusCode === "M" || statusCode === "MM")
-    ) {
+    if (contract.forbiddenActions.modifyExistingTestFiles !== false && isModified) {
       if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
@@ -301,7 +419,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     if (
       contract.forbiddenActions.modifyExistingAdrs &&
       filePath.startsWith("docs/foundation/adr/") &&
-      (statusCode === "M" || statusCode === "MM")
+      (isModified || isDeleted)
     ) {
       recordViolation(
         filePath,
@@ -333,15 +451,8 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       }
     }
 
-    // 5. Enforce Gateway Execution Layer (Fail-closed on unlogged bypass)
-    if (
-      contract.enforceGateway &&
-      (statusCode === "M" ||
-        statusCode === "A" ||
-        statusCode === "??" ||
-        statusCode === "D" ||
-        statusCode === "MD")
-    ) {
+    // 5. Enforce Gateway Execution Layer across ALL Git status codes (M, A, ??, D, MM, AM, RM, R, C, AD, UU, etc.)
+    if (contract.enforceGateway) {
       const logFile = resolve(projectRoot, ".governance", "evidence", "agent-execution.log");
       let isLogged = false;
       const normFile = normalizeRelPath(filePath);
@@ -357,7 +468,9 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
             currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
           }
 
-          // Bind gateway authorization strictly to current HEAD and current working-tree file SHA-256.
+          const stagedHashes = isStaged ? getStagedFileHashes(projectRoot, normFile, isStagedDelete) : null;
+
+          // Bind gateway authorization strictly to current HEAD and current working-tree AND staged file SHA-256.
           // An earlier exec record (from a previous commit or before a direct edit) cannot authorize new changes.
           const logLines = readFileSync(logFile, "utf8")
             .split("\n")
@@ -382,8 +495,10 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
 
           if (latestMatch && latestMatch.sha256) {
             const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
-            const hashMatches = latestMatch.sha256 === currentFileHash;
-            if (headMatches && hashMatches) {
+            const workTreeMatches = !hasWorkTreeChange || latestMatch.sha256 === currentFileHash;
+            const stagedMatches =
+              !isStaged || Boolean(stagedHashes && stagedHashes.includes(latestMatch.sha256));
+            if (headMatches && workTreeMatches && stagedMatches) {
               isLogged = true;
             }
           }

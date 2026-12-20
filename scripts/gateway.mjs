@@ -585,38 +585,97 @@ export function verifyGatewayEnforcement(projectRoot = process.cwd()) {
     };
   }
 
-  const lines = gitStatusOutput
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const lines = gitStatusOutput.split(/\r?\n/).filter((l) => l.length >= 4);
 
   const unloggedFiles = [];
   const modifiedFiles = [];
 
   for (const line of lines) {
-    const rawPath = line.slice(2).trim();
-    // Handle rename arrows "old -> new"
-    const filePath = rawPath.includes("->") ? rawPath.split("->")[1].trim() : rawPath;
-    const normFile = filePath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    const indexStatus = line[0];
+    const workTreeStatus = line[1];
+    const rawPathPart = line.slice(3).trim();
+    const unquote = (p) => {
+      const t = p.trim();
+      return t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t;
+    };
 
-    // Ignore .governance/evidence/ logs and reports which are internally generated
-    if (normFile.startsWith(".governance/evidence/")) {
-      continue;
+    const targetsToCheck = [];
+    if ((indexStatus === "R" || indexStatus === "C") && rawPathPart.includes(" -> ")) {
+      const [rawOld, rawNew] = rawPathPart.split(" -> ");
+      if (indexStatus === "R") {
+        targetsToCheck.push({
+          filePath: unquote(rawOld),
+          isStaged: true,
+          isStagedDelete: true,
+          hasWorkTreeChange: false,
+        });
+      }
+      targetsToCheck.push({
+        filePath: unquote(rawNew),
+        isStaged: true,
+        isStagedDelete: false,
+        hasWorkTreeChange: workTreeStatus !== " ",
+      });
+    } else {
+      targetsToCheck.push({
+        filePath: unquote(rawPathPart),
+        isStaged: indexStatus !== " " && indexStatus !== "?",
+        isStagedDelete: indexStatus === "D",
+        hasWorkTreeChange: workTreeStatus !== " ",
+      });
     }
 
-    modifiedFiles.push(normFile);
+    for (const item of targetsToCheck) {
+      const normFile = item.filePath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
 
-    const currentHash = computeFileSha256(resolve(projectRoot, normFile));
-    const matchingRecords = successRecords.filter((rec) => {
-      const normTarget = rec.target.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-      return normTarget === normFile;
-    });
-    const latestRec = matchingRecords.length > 0 ? matchingRecords[matchingRecords.length - 1] : null;
-    const headMatches = !currentHead || currentHead === "UNBORN" || latestRec?.head === currentHead;
-    const hashMatches = Boolean(latestRec && currentHash && latestRec.sha256 === currentHash);
+      // Ignore .governance/evidence/ logs and reports which are internally generated
+      if (normFile.startsWith(".governance/evidence/")) {
+        continue;
+      }
 
-    if (!latestRec || !headMatches || !hashMatches) {
-      unloggedFiles.push(normFile);
+      modifiedFiles.push(normFile);
+
+      const currentHash = computeFileSha256(resolve(projectRoot, normFile));
+      let stagedHashes = null;
+      if (item.isStaged) {
+        if (item.isStagedDelete) {
+          stagedHashes = ["DELETED"];
+        } else {
+          try {
+            const buf = execSync(`git show ":0:${normFile}"`, {
+              cwd: projectRoot,
+              stdio: ["ignore", "pipe", "ignore"],
+            });
+            stagedHashes = [createHash("sha256").update(buf).digest("hex")];
+            if (
+              process.platform === "win32" &&
+              !buf.includes(0) &&
+              !buf.includes(0x0d) &&
+              buf.includes(0x0a)
+            ) {
+              const crlfBuf = Buffer.from(buf.toString("binary").replace(/\n/g, "\r\n"), "binary");
+              stagedHashes.push(createHash("sha256").update(crlfBuf).digest("hex"));
+            }
+          } catch {
+            stagedHashes = null;
+          }
+        }
+      }
+
+      const matchingRecords = successRecords.filter((rec) => {
+        const normTarget = rec.target.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+        return normTarget === normFile;
+      });
+      const latestRec = matchingRecords.length > 0 ? matchingRecords[matchingRecords.length - 1] : null;
+      const headMatches = !currentHead || currentHead === "UNBORN" || latestRec?.head === currentHead;
+      const workTreeMatches =
+        !item.hasWorkTreeChange || Boolean(latestRec && currentHash && latestRec.sha256 === currentHash);
+      const stagedMatches =
+        !item.isStaged || Boolean(latestRec && stagedHashes && stagedHashes.includes(latestRec.sha256));
+
+      if (!latestRec || !headMatches || !workTreeMatches || !stagedMatches) {
+        unloggedFiles.push(normFile);
+      }
     }
   }
 
