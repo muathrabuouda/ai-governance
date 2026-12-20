@@ -183,10 +183,11 @@ export function initDocs(
         skippedCount++;
         continue;
       }
+      const existed = existsSync(dest);
       let content = readFileSync(src, "utf8");
       content = content.replace(/\{\{PROJECT_TITLE\}\}/g, projectName);
       writeFileSync(dest, content, "utf8");
-      console.log(`  [PASS] [${existsSync(dest) ? "UPDATED" : "CREATED"}] ${name}`);
+      console.log(`  [PASS] [${existed ? "UPDATED" : "CREATED"}] ${name}`);
       createdCount++;
     }
   }

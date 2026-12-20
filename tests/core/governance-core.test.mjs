@@ -3066,5 +3066,29 @@ test("1.3 foreign returns 403", () => {});
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance init prints [CREATED] on a brand-new project and [UPDATED] only on --force overwrite (#14)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-14-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const firstInit = spawnSync(process.execPath, [cliBin, "init", "Fresh Project"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(firstInit.status, 0, `init failed: ${firstInit.stderr}`);
+        assert.match(firstInit.stdout, /\[PASS\] \[CREATED\] docs\/index\.md/);
+        assert.equal(firstInit.stdout.includes("[UPDATED]"), false);
+
+        const forceInit = spawnSync(process.execPath, [cliBin, "init", "Fresh Project", "--force"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(forceInit.status, 0, `init --force failed: ${forceInit.stderr}`);
+        assert.match(forceInit.stdout, /\[PASS\] \[UPDATED\] docs\/index\.md/);
+        assert.equal(forceInit.stdout.includes("[CREATED]"), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
