@@ -256,14 +256,18 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
   let currentContent = readFileSync(specPath, "utf8");
   const formattedStory = formatStoryBlock(storyNumber, title);
 
-  // Replace unfilled template placeholder story (e.g. "### Story 1: {{STORY_1_TITLE}}") in place
+  // Replace unfilled template placeholder story (e.g. "### Story 1: {{STORY_1_TITLE}}") in place,
+  // preserving a blank line before the following "---" separator or next heading so Prettier passes.
   const placeholderRegex = new RegExp(
-    `###\\s+Story\\s+${storyNumber}\\s*:\\s*\\{\\{[^}]+\\}\\}[\\s\\S]*?(?=\\r?\\n---\\r?\\n|\\r?\\n###\\s+Story\\s+|\\r?\\n##\\s+|$)`,
+    `###\\s+Story\\s+${storyNumber}\\s*:\\s*\\{\\{[^}]+\\}\\}[\\s\\S]*?(?:\\r?\\n)+(?=(?:---\\s*(?:\\r?\\n|$)|##\\s+|###\\s+Story\\s+))|###\\s+Story\\s+${storyNumber}\\s*:\\s*\\{\\{[^}]+\\}\\}[\\s\\S]*$`,
     "i",
   );
 
   if (placeholderRegex.test(currentContent)) {
-    currentContent = currentContent.replace(placeholderRegex, formattedStory);
+    currentContent = currentContent.replace(placeholderRegex, (match, offset, full) => {
+      const tail = full.slice(offset + match.length);
+      return tail.length > 0 ? `${formattedStory}\n\n` : `${formattedStory}\n`;
+    });
     writeFileSync(specPath, currentContent, "utf8");
     console.log(
       `\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") replaced placeholder in foundation/02-spec.md`,

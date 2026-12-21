@@ -3431,5 +3431,40 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance new:story 1 placeholder replacement keeps blank line before --- and passes prettier (#20)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-20-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const initRes = spawnSync(process.execPath, [cliBin, "init", "My Clinic"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(initRes.status, 0);
+
+        const addRes = spawnSync(process.execPath, [cliBin, "new:story", "1", "Cancel an appointment"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(addRes.status, 0, `new:story 1 failed: ${addRes.stderr}`);
+
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        const specContent = readFileSync(specPath, "utf8");
+        assert.match(specContent, /\|\r?\n\r?\n---/, "Expected blank line between table and --- separator");
+
+        const prettierBin = join(process.cwd(), "node_modules", "prettier", "bin", "prettier.cjs");
+        const prettierCheck = spawnSync(process.execPath, [prettierBin, "--check", specPath], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+        });
+        assert.equal(
+          prettierCheck.status,
+          0,
+          `02-spec.md failed prettier --check:\n${prettierCheck.stdout}\n${prettierCheck.stderr}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
