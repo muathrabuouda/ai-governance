@@ -1,6 +1,6 @@
 {
   "name": "ai-governance-engine",
-  "version": "1.2.20",
+  "version": "1.2.21",
   "description": "AI-Native Software Engineering & Verification Platform for Autonomous Agents and Developers",
   "type": "module",
   "bin": {
