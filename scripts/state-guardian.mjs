@@ -725,6 +725,18 @@ export function approveSpec(approver = "Engineer", options = {}, projectRoot = p
     }
   }
 
+  // Avoid appending empty no-op approval blocks when nothing changed since the previous approval
+  if (
+    addedStories.length === 0 &&
+    updatedStories.length === 0 &&
+    prunedStories.length === 0 &&
+    Array.isArray(state.auditLog) &&
+    state.auditLog.length > 0
+  ) {
+    console.log("[INFO] Nothing to approve: no story was added, updated or pruned.");
+    return true;
+  }
+
   if (!state.auditLog) {
     state.auditLog = [];
   }

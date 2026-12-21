@@ -74,11 +74,32 @@ const pkg = JSON.parse(readFileSync(resolve(rootDir, "package.json"), "utf8"));
 
 const [, , command, ...args] = process.argv;
 
+/**
+ * Validates that every CLI flag argument (starting with "-") belongs to the command's
+ * explicitly supported options. Rejects unknown flags fail-closed so typos or stray flags
+ * are never silently concatenated into signer names, titles, or reasons.
+ *
+ * @param {string} cmdName
+ * @param {string[]} cmdArgs
+ * @param {{ exact?: string[], prefixes?: string[] }} [allowed]
+ */
+function assertAllowedFlags(cmdName, cmdArgs, { exact = [], prefixes = [] } = {}) {
+  for (const arg of cmdArgs) {
+    if (!arg.startsWith("-") || arg === "-") continue;
+    if (arg === "--") break;
+    if (exact.includes(arg)) continue;
+    if (prefixes.some((prefix) => arg.startsWith(prefix))) continue;
+    console.error(`[ERROR] Unknown option "${arg}" for ${cmdName}`);
+    process.exit(1);
+  }
+}
+
 const COMMANDS = {
   // Scaffolding & Decisions
   init: {
     description: "Initialize 3-pillar methodology docs in target project: governance init [title] [--force]",
     action: () => {
+      assertAllowedFlags("init", args, { exact: ["--force", "-f"] });
       const isForce = args.includes("--force") || args.includes("-f");
       const filteredArgs = args.filter((a) => a !== "--force" && a !== "-f");
       const title = filteredArgs.join(" ") || "New Project";
@@ -92,6 +113,7 @@ const COMMANDS = {
   "new:adr": {
     description: "Record a new Architecture Decision Record: governance new:adr <title>",
     action: () => {
+      assertAllowedFlags("new:adr", args);
       const title = args.join(" ");
       if (!title) {
         console.error("Usage: governance new:adr <title>");
@@ -109,6 +131,7 @@ const COMMANDS = {
   "new:story": {
     description: "Scaffold a new story with acceptance criteria: governance new:story <number> <title>",
     action: () => {
+      assertAllowedFlags("new:story", args);
       const [num, ...titleParts] = args;
       if (!num || titleParts.length === 0) {
         console.error("Usage: governance new:story <number> <title>");
@@ -122,6 +145,7 @@ const COMMANDS = {
   "new:threat": {
     description: "Create a one-page threat model: governance new:threat <story-number> [title]",
     action: () => {
+      assertAllowedFlags("new:threat", args);
       const [num, ...titleParts] = args;
       if (!num) {
         console.error("Usage: governance new:threat <story-number> [title]");
@@ -140,6 +164,7 @@ const COMMANDS = {
     description:
       "Formally approve and lock Acceptance Criteria: governance approve:spec [signer-name] [--prune] [--actor=<name>]",
     action: () => {
+      assertAllowedFlags("approve:spec", args, { exact: ["--prune"], prefixes: ["--actor="] });
       const isPrune = args.includes("--prune");
       const actorFlag = args.find((a) => a.startsWith("--actor="));
       const actor = actorFlag ? actorFlag.replace("--actor=", "").trim() : undefined;
@@ -154,6 +179,7 @@ const COMMANDS = {
     description:
       "Establish a migration baseline anchor for historical specification locks: governance spec:rebaseline [reason] [--author=<name>]",
     action: () => {
+      assertAllowedFlags("spec:rebaseline", args, { prefixes: ["--author="] });
       const authorFlag = args.find((a) => a.startsWith("--author="));
       const author = authorFlag ? authorFlag.replace("--author=", "").trim() : undefined;
       const filtered = args.filter((a) => !a.startsWith("--author="));
@@ -166,6 +192,7 @@ const COMMANDS = {
   "rebaseline:spec": {
     description: "Alias for spec:rebaseline",
     action: () => {
+      assertAllowedFlags("rebaseline:spec", args, { prefixes: ["--author="] });
       const authorFlag = args.find((a) => a.startsWith("--author="));
       const author = authorFlag ? authorFlag.replace("--author=", "").trim() : undefined;
       const filtered = args.filter((a) => !a.startsWith("--author="));
@@ -178,6 +205,7 @@ const COMMANDS = {
   "lock:criteria": {
     description: "Alias for approve:spec",
     action: () => {
+      assertAllowedFlags("lock:criteria", args, { exact: ["--prune"], prefixes: ["--actor="] });
       const isPrune = args.includes("--prune");
       const actorFlag = args.find((a) => a.startsWith("--actor="));
       const actor = actorFlag ? actorFlag.replace("--actor=", "").trim() : undefined;
@@ -192,6 +220,7 @@ const COMMANDS = {
     description:
       "Formally deprecate an existing story: governance deprecate:story <number> [reason] [--author=<name>] [--superseded-by=<id>]",
     action: () => {
+      assertAllowedFlags("deprecate:story", args, { prefixes: ["--author=", "--superseded-by="] });
       const filtered = args.filter((a) => !a.startsWith("--author=") && !a.startsWith("--superseded-by="));
       const [storyNum, ...reasonParts] = filtered;
       const authorFlag = args.find((a) => a.startsWith("--author="));
@@ -1232,6 +1261,13 @@ if (command === "--version" || command === "-v") {
 
 const targetCommand = COMMANDS[command];
 if (targetCommand) {
+  // Handle per-command --help / -h before executing (ignoring flags after "--" passthrough)
+  const sepIdx = args.indexOf("--");
+  const preSepArgs = sepIdx !== -1 ? args.slice(0, sepIdx) : args;
+  if (preSepArgs.includes("--help") || preSepArgs.includes("-h")) {
+    console.log(`\n${command} — ${targetCommand.description}\n`);
+    process.exit(0);
+  }
   targetCommand.action();
 } else {
   console.error(`Unknown command: "${command}"\nRun "governance --help" to see available commands.`);

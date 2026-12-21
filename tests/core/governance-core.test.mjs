@@ -3466,5 +3466,73 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("approve:spec handles --help, rejects unknown flags, and skips empty approval blocks (#21)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-21-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "init", "My Clinic"], { cwd: tempDir, encoding: "utf8" })
+            .status,
+          0,
+        );
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "new:story", "1", "Cancel an appointment"], {
+            cwd: tempDir,
+            encoding: "utf8",
+          }).status,
+          0,
+        );
+
+        // Initial approval creates audit block 0
+        const firstApprove = spawnSync(process.execPath, [cliBin, "approve:spec", "Human Approver"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(firstApprove.status, 0, `first approve:spec failed: ${firstApprove.stderr}`);
+        const statePath = join(tempDir, ".governance", "state.json");
+        const stateBefore = readFileSync(statePath, "utf8");
+        assert.equal(JSON.parse(stateBefore).auditLog.length, 1);
+
+        // 1. approve:spec with --help prints usage, exits 0, and does NOT mutate state.json
+        const helpRes = spawnSync(process.execPath, [cliBin, "approve:spec", "Human Approver", "--help"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(helpRes.status, 0);
+        assert.match(helpRes.stdout, /approve:spec/i);
+        assert.equal(readFileSync(statePath, "utf8"), stateBefore);
+
+        // 2. approve:spec with unknown flag --foo exits 1 with clear error and does NOT mutate state.json
+        const unknownFlagRes = spawnSync(
+          process.execPath,
+          [cliBin, "approve:spec", "Human Approver", "--foo"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(unknownFlagRes.status, 1);
+        assert.match(unknownFlagRes.stderr, /\[ERROR\] Unknown option "--foo" for approve:spec/);
+        assert.equal(readFileSync(statePath, "utf8"), stateBefore);
+
+        // 3. deprecate:story with unknown flag --foo exits 1 and does NOT mutate state.json
+        const depUnknownRes = spawnSync(process.execPath, [cliBin, "deprecate:story", "1", "--foo"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(depUnknownRes.status, 1);
+        assert.match(depUnknownRes.stderr, /\[ERROR\] Unknown option "--foo" for deprecate:story/);
+        assert.equal(readFileSync(statePath, "utf8"), stateBefore);
+
+        // 4. Running approve:spec a second time with no changes exits 0 and appends NO empty block
+        const secondApprove = spawnSync(process.execPath, [cliBin, "approve:spec", "Human Approver"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(secondApprove.status, 0);
+        assert.match(secondApprove.stdout, /Nothing to approve: no story was added, updated or pruned\./);
+        assert.equal(JSON.parse(readFileSync(statePath, "utf8")).auditLog.length, 1);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
