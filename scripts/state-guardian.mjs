@@ -630,6 +630,40 @@ export function extractCriteriaBlocks(projectRoot = process.cwd()) {
 }
 
 /**
+ * Detects story numbers in docs/foundation/02-spec.md whose heading title or
+ * acceptance criteria still contain unfilled template placeholders ({{...}}).
+ *
+ * @param {string} [projectRoot]
+ * @returns {Set<string>}
+ */
+export function detectPlaceholderStories(projectRoot = process.cwd()) {
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const specPath = resolve(projectRoot, `${docsRel}/foundation/02-spec.md`);
+  const placeholders = new Set();
+  if (!existsSync(specPath)) return placeholders;
+
+  const content = readFileSync(specPath, "utf8");
+  const storyBlocks = content.split(/^###\s+Story\s+/im).slice(1);
+  const placeholderRegex = /\{\{[^}]+\}\}/;
+
+  for (const rawBlock of storyBlocks) {
+    const numMatch = rawBlock.match(/^([0-9]+)[:\s]/);
+    if (!numMatch) continue;
+    const storyNum = numMatch[1];
+
+    // Isolate this story's section (up to the next "## " heading or horizontal rule "---")
+    const endIdx = rawBlock.search(/\r?\n(?:---\s*$|##\s+)/m);
+    const storySection = endIdx !== -1 ? rawBlock.slice(0, endIdx) : rawBlock;
+
+    if (placeholderRegex.test(storySection)) {
+      placeholders.add(storyNum);
+    }
+  }
+
+  return placeholders;
+}
+
+/**
  * Formally approves and cryptographically locks Acceptance Criteria into .governance/state.json.
  * Must be invoked explicitly via human approval (governance approve:spec).
  * Appends a tamper-evident block to the audit hash chain.
@@ -640,6 +674,7 @@ export function extractCriteriaBlocks(projectRoot = process.cwd()) {
  */
 export function approveSpec(approver = "Engineer", options = {}, projectRoot = process.cwd()) {
   const blocks = extractCriteriaBlocks(projectRoot);
+  const placeholderStories = detectPlaceholderStories(projectRoot);
   const state = loadGovernanceState(projectRoot);
   const storyCount = Object.keys(blocks).length;
 
@@ -651,13 +686,19 @@ export function approveSpec(approver = "Engineer", options = {}, projectRoot = p
   const updatedStories = [];
   const addedStories = [];
   const prunedStories = [];
+  let eligibleStoryCount = 0;
 
-  // 1. Process active stories (excluding formally deprecated stories)
+  // 1. Process active stories (excluding formally deprecated stories and unfilled template placeholders)
   for (const [storyNum, criteriaText] of Object.entries(blocks)) {
     if (state.deprecatedStories && state.deprecatedStories[storyNum]) {
       // Story has been deprecated; do not re-activate without explicit un-deprecation
       continue;
     }
+    if (placeholderStories.has(storyNum)) {
+      console.log(`[INFO] Story ${storyNum} skipped: still a template placeholder`);
+      continue;
+    }
+    eligibleStoryCount++;
     const newHash = hashText(criteriaText);
     if (!state.storyHashes[storyNum]) {
       addedStories.push(storyNum);
@@ -665,6 +706,13 @@ export function approveSpec(approver = "Engineer", options = {}, projectRoot = p
       updatedStories.push(storyNum);
     }
     state.storyHashes[storyNum] = newHash;
+  }
+
+  if (eligibleStoryCount === 0) {
+    console.error(
+      '[FAIL] No real stories to approve in docs/foundation/02-spec.md (all stories are still template placeholders). Write a story or run "governance new:story 1 <title>" first.',
+    );
+    return false;
   }
 
   // 2. Prune removed stories if explicitly requested
@@ -1361,7 +1409,11 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
     }
   }
 
-  // 3. Reject unapproved stories: Any story in spec not yet in state.json is a violation
+  // 3. Reject unapproved stories: Any real story in spec not yet in state.json is a violation.
+  // Unfilled template placeholders ({{...}}) are reported as informational only.
+  const placeholderStories = detectPlaceholderStories(projectRoot);
+  const infoMessages = [];
+
   for (const [storyNum] of Object.entries(blocks)) {
     // If the story has been formally deprecated, it is exempted from unapproved active story checks
     if (state.deprecatedStories && state.deprecatedStories[storyNum]) {
@@ -1369,15 +1421,20 @@ export function verifyCriteriaIntegrity(projectRoot = process.cwd(), options = {
     }
 
     if (!state.storyHashes[storyNum]) {
-      violations.push(
-        `Story ${storyNum}: Acceptance Criteria exists in 02-spec.md but has NOT been approved in .governance/state.json. Run "governance approve:spec" to approve.`,
-      );
+      if (placeholderStories.has(storyNum)) {
+        infoMessages.push(`Story ${storyNum} is a template placeholder (not written yet)`);
+      } else {
+        violations.push(
+          `Story ${storyNum}: Acceptance Criteria exists in 02-spec.md but has NOT been approved in .governance/state.json. Run "governance approve:spec" to approve.`,
+        );
+      }
     }
   }
 
   return {
     ok: violations.length === 0,
     violations,
+    infoMessages,
   };
 }
 

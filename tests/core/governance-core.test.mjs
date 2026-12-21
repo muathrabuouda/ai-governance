@@ -3355,5 +3355,81 @@ What we protect: Appointment ownership and state integrity.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("approve:spec skips template placeholder stories and Stage 1/2 do not fail on them (#19)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-19-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Fresh init -> approve:spec skips Story 1 & 2 placeholders, writes no hashes, exits non-zero
+        const initRes = spawnSync(process.execPath, [cliBin, "init", "My Project"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(initRes.status, 0);
+
+        const emptyApprove = spawnSync(process.execPath, [cliBin, "approve:spec", "Human Approver"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(emptyApprove.status, 1, "approve:spec must exit 1 when only placeholder stories exist");
+        assert.match(emptyApprove.stdout, /Story 1 skipped: still a template placeholder/);
+        assert.match(emptyApprove.stdout, /Story 2 skipped: still a template placeholder/);
+        assert.deepEqual(loadGovernanceState(tempDir).storyHashes, {});
+
+        // 2. Write Story 1 via new:story 1 (Story 2 remains a template placeholder) -> approve:spec locks ONLY Story 1
+        const addStory1 = spawnSync(process.execPath, [cliBin, "new:story", "1", "Cancel an appointment"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(addStory1.status, 0);
+
+        const partialApprove = spawnSync(process.execPath, [cliBin, "approve:spec", "Human Approver"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(partialApprove.status, 0, `approve:spec failed: ${partialApprove.stderr}`);
+        assert.match(partialApprove.stdout, /Story 2 skipped: still a template placeholder/);
+        assert.deepEqual(Object.keys(loadGovernanceState(tempDir).storyHashes), ["1"]);
+
+        // Add filled threat model for Story 1 ONLY (Story 2 placeholder needs no threat model)
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-1.md"),
+          `# Threat model — story 1: Cancel an appointment
+What we protect: Appointment ownership.
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Foreign patient cancels | Verify owner ID | cancel.test.ts |
+`,
+          "utf8",
+        );
+
+        const stage1 = verifyCriteriaIntegrity(tempDir);
+        assert.equal(stage1.ok, true, `Stage 1 failed: ${stage1.violations.join("; ")}`);
+        assert.ok(
+          stage1.infoMessages.some((m) => m.includes("Story 2 is a template placeholder")),
+          `Expected placeholder info for Story 2, got: ${JSON.stringify(stage1.infoMessages)}`,
+        );
+
+        const stage2 = verifyThreatModelCoverage(tempDir);
+        assert.equal(stage2.ok, true, `Stage 2 failed: ${stage2.violations.join("; ")}`);
+
+        // 3. A story with a real title but a single leftover {{...}} criterion is skipped too
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        const specText = readFileSync(specPath, "utf8");
+        writeFileSync(
+          specPath,
+          specText.replace(
+            "### Story 2: {{STORY_2_TITLE}}",
+            "### Story 2: Real Title With Unfinished Criterion",
+          ),
+          "utf8",
+        );
+        assert.equal(approveSpec("Human Approver", {}, tempDir), true);
+        assert.deepEqual(Object.keys(loadGovernanceState(tempDir).storyHashes), ["1"]);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

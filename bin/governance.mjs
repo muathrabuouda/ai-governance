@@ -145,7 +145,9 @@ const COMMANDS = {
       const actor = actorFlag ? actorFlag.replace("--actor=", "").trim() : undefined;
       const filtered = args.filter((a) => a !== "--prune" && !a.startsWith("--actor="));
       const signer = filtered.join(" ") || "Engineer";
-      approveSpec(signer, { prune: isPrune, actor }, process.cwd());
+      if (!approveSpec(signer, { prune: isPrune, actor }, process.cwd())) {
+        process.exit(1);
+      }
     },
   },
   "spec:rebaseline": {
@@ -181,7 +183,9 @@ const COMMANDS = {
       const actor = actorFlag ? actorFlag.replace("--actor=", "").trim() : undefined;
       const filtered = args.filter((a) => a !== "--prune" && !a.startsWith("--actor="));
       const signer = filtered.join(" ") || "Engineer";
-      approveSpec(signer, { prune: isPrune, actor }, process.cwd());
+      if (!approveSpec(signer, { prune: isPrune, actor }, process.cwd())) {
+        process.exit(1);
+      }
     },
   },
   "deprecate:story": {
@@ -271,8 +275,18 @@ const COMMANDS = {
         ...g1,
       });
       if (criteriaCheck.ok) {
+        if (Array.isArray(criteriaCheck.infoMessages)) {
+          for (const info of criteriaCheck.infoMessages) {
+            console.log(`   [INFO] ${info}`);
+          }
+        }
         console.log("   [PASS] Acceptance Criteria integrity intact (no tampering detected)");
       } else {
+        if (Array.isArray(criteriaCheck.infoMessages)) {
+          for (const info of criteriaCheck.infoMessages) {
+            console.log(`   [INFO] ${info}`);
+          }
+        }
         console.error(`   ${g1.message}`);
         if (g1.blocking) failed = true;
       }
