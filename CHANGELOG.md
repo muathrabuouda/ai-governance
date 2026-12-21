@@ -5,6 +5,13 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.20](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.20) - 2026-12-21
+
+### Fixed
+
+- Skipped unfilled template placeholder stories (`{{...}}`) in `governance approve:spec` with `[INFO]` diagnostics, exited non-zero when no real stories exist to approve, and reported placeholder stories as `[INFO]` in Stage 1 instead of blocking failures (#19).
+- Preserved the blank line before the `---` horizontal rule when `governance new:story` replaces a template placeholder story so `docs/foundation/02-spec.md` passes `prettier --check` (#20).
+
 ## [v1.02.19](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.19) - 2026-12-21
 
 ### Fixed
