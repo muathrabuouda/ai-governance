@@ -376,10 +376,33 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
   }
 
   const entries = parsePorcelainStatusEntries(gitStatusOutput);
+  const adrPrefix = `${getGovernanceDocsRelDir(projectRoot)}/foundation/adr/`;
+  const managedRuleFiles = new Set(["CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"]);
+  const logFile = resolve(projectRoot, ".governance", "evidence", "agent-execution.log");
+  let logLines = [];
+  if (existsSync(logFile)) {
+    try {
+      logLines = readFileSync(logFile, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean);
+    } catch {
+      logLines = [];
+    }
+  }
 
   for (const entry of entries) {
-    const { filePath, statusCode, isStaged, isStagedDelete, hasWorkTreeChange, isDeleted, isModified } =
-      entry;
+    const {
+      filePath,
+      indexStatus,
+      workTreeStatus,
+      statusCode,
+      isStaged,
+      isStagedDelete,
+      hasWorkTreeChange,
+      isDeleted,
+      isModified,
+    } = entry;
     const normEntry = normalizeRelPath(filePath);
 
     // Ignore internally generated governance evidence artifacts (e.g. agent-execution.log, verdict.json, report.md)
@@ -390,17 +413,76 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
 
     auditedFiles.push(filePath);
 
+    const isNewAddition =
+      !isDeleted && (indexStatus === "A" || (indexStatus === "?" && workTreeStatus === "?"));
+    const isAdrPath = normEntry.startsWith("docs/foundation/adr/") || normEntry.startsWith(adrPrefix);
+    const isNewAdr = isNewAddition && isAdrPath;
+
+    // Resolve SHA-256 + HEAD bound authorization record from agent-execution.log (gateway, governance CLI, or human sign-off)
+    let matchedAuthRecord = null;
+    if (logLines.length > 0) {
+      try {
+        const absTarget = resolve(projectRoot, normEntry);
+        let currentFileHash = "DELETED";
+        if (existsSync(absTarget) && !statSync(absTarget).isDirectory()) {
+          currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
+        }
+        const stagedHashes = isStaged ? getStagedFileHashes(projectRoot, normEntry, isStagedDelete) : null;
+
+        let latestMatch = null;
+        for (const logLine of logLines) {
+          if (!logLine.includes("[SUCCESS]")) continue;
+          const targetMatch = logLine.match(/target=([^\s]+)/);
+          if (!targetMatch) continue;
+          if (normalizeRelPath(targetMatch[1]) !== normEntry) continue;
+
+          const headMatch = logLine.match(/head=([^\s]+)/);
+          const shaMatch = logLine.match(/sha256=([^\s]+)/);
+          const actorMatch = logLine.match(/actor=([^\s]+)/);
+          const actionMatch = logLine.match(/action=([^\s]+)/);
+          latestMatch = {
+            head: headMatch ? headMatch[1] : null,
+            sha256: shaMatch ? shaMatch[1] : null,
+            actor: actorMatch ? actorMatch[1] : "",
+            action: actionMatch ? actionMatch[1] : "",
+          };
+        }
+
+        if (latestMatch && latestMatch.sha256) {
+          const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
+          const workTreeMatches = !hasWorkTreeChange || latestMatch.sha256 === currentFileHash;
+          const stagedMatches =
+            !isStaged || Boolean(stagedHashes && stagedHashes.includes(latestMatch.sha256));
+          if (headMatches && workTreeMatches && stagedMatches) {
+            matchedAuthRecord = latestMatch;
+          }
+        }
+      } catch {
+        // Unreadable target file -> fail-closed
+      }
+    }
+
+    const hasGatewayAuth = Boolean(matchedAuthRecord);
+    const hasHumanSignoff = Boolean(
+      matchedAuthRecord &&
+        matchedAuthRecord.action === "human_signoff" &&
+        matchedAuthRecord.actor.startsWith("human:"),
+    );
+    const hasGovernanceRulesAuth = Boolean(
+      matchedAuthRecord && matchedAuthRecord.actor === "governance:rules" && managedRuleFiles.has(normEntry),
+    );
+
     // 1. Check Protected Paths Violation
     const protectedMatch = isPathProtected(filePath, contract.protectedPaths);
-    if (protectedMatch) {
+    if (protectedMatch && !hasHumanSignoff && !isNewAdr && !hasGovernanceRulesAuth) {
       recordViolation(
         filePath,
-        `[PROTECTED PATH] Agent attempted to modify protected file "${filePath}" (matches protected rule: "${protectedMatch}"). Human sign-off required.`,
+        `[PROTECTED PATH] Agent attempted to modify protected file "${filePath}" (matches protected rule: "${protectedMatch}"). Human sign-off required. Run "governance approve:change ${filePath} --actor=<name>" to approve this exact change.`,
       );
     }
 
     // 2. Check Test Deletions & Existing Test Modifications (test_addition_only)
-    if (contract.forbiddenActions.deleteTestFiles && isDeleted) {
+    if (contract.forbiddenActions.deleteTestFiles && isDeleted && !hasHumanSignoff) {
       if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
@@ -409,7 +491,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       }
     }
 
-    if (contract.forbiddenActions.modifyExistingTestFiles !== false && isModified) {
+    if (contract.forbiddenActions.modifyExistingTestFiles !== false && isModified && !hasHumanSignoff) {
       if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
@@ -418,11 +500,13 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
       }
     }
 
-    // 3. Check ADR modifications (Existing ADRs are immutable)
+    // 3. Check ADR modifications (Existing ADRs are immutable; new ADRs are allowed)
     if (
       contract.forbiddenActions.modifyExistingAdrs &&
-      filePath.startsWith("docs/foundation/adr/") &&
-      (isModified || isDeleted)
+      isAdrPath &&
+      !isNewAdr &&
+      (isModified || isDeleted) &&
+      !hasHumanSignoff
     ) {
       recordViolation(
         filePath,
@@ -456,59 +540,7 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
 
     // 5. Enforce Gateway Execution Layer across ALL Git status codes (M, A, ??, D, MM, AM, RM, R, C, AD, UU, etc.)
     if (contract.enforceGateway) {
-      const logFile = resolve(projectRoot, ".governance", "evidence", "agent-execution.log");
-      let isLogged = false;
-      const normFile = normalizeRelPath(filePath);
-
-      // System evidence and reports generated during verification are permitted
-      if (normFile.startsWith(".governance/evidence/")) {
-        isLogged = true;
-      } else if (existsSync(logFile)) {
-        try {
-          const absTarget = resolve(projectRoot, normFile);
-          let currentFileHash = "DELETED";
-          if (existsSync(absTarget) && !statSync(absTarget).isDirectory()) {
-            currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
-          }
-
-          const stagedHashes = isStaged ? getStagedFileHashes(projectRoot, normFile, isStagedDelete) : null;
-
-          // Bind gateway authorization strictly to current HEAD and current working-tree AND staged file SHA-256.
-          // An earlier exec record (from a previous commit or before a direct edit) cannot authorize new changes.
-          const logLines = readFileSync(logFile, "utf8")
-            .split("\n")
-            .map((l) => l.trim())
-            .filter(Boolean);
-
-          let latestMatch = null;
-          for (const logLine of logLines) {
-            if (!logLine.includes("[SUCCESS]")) continue;
-            const targetMatch = logLine.match(/target=([^\s]+)/);
-            if (!targetMatch) continue;
-            const loggedTarget = normalizeRelPath(targetMatch[1]);
-            if (loggedTarget !== normFile) continue;
-
-            const headMatch = logLine.match(/head=([^\s]+)/);
-            const shaMatch = logLine.match(/sha256=([^\s]+)/);
-            latestMatch = {
-              head: headMatch ? headMatch[1] : null,
-              sha256: shaMatch ? shaMatch[1] : null,
-            };
-          }
-
-          if (latestMatch && latestMatch.sha256) {
-            const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
-            const workTreeMatches = !hasWorkTreeChange || latestMatch.sha256 === currentFileHash;
-            const stagedMatches =
-              !isStaged || Boolean(stagedHashes && stagedHashes.includes(latestMatch.sha256));
-            if (headMatches && workTreeMatches && stagedMatches) {
-              isLogged = true;
-            }
-          }
-        } catch {
-          // Unreadable log or target file -> fail-closed
-        }
-      }
+      const isLogged = normEntry.startsWith(".governance/evidence/") || hasGatewayAuth;
       if (!isLogged && contract.strictMode) {
         recordViolation(
           filePath,
@@ -612,10 +644,17 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
   const projectRoot = context.projectRoot || process.cwd();
   const contract = loadAgentContract(projectRoot);
 
-  // 1. Check Protected Paths
+  // 1. Check Protected Paths (allow creating brand-new ADRs; existing ADRs remain protected)
   if (action === "write" || action === "modify" || action === "delete") {
     const protectedMatch = isPathProtected(targetPath, contract.protectedPaths);
-    if (protectedMatch) {
+    const normTarget = normalizeRelPath(targetPath);
+    const adrPrefix = `${getGovernanceDocsRelDir(projectRoot)}/foundation/adr/`;
+    const isNewAdrWrite =
+      action === "write" &&
+      (normTarget.startsWith("docs/foundation/adr/") || normTarget.startsWith(adrPrefix)) &&
+      !existsSync(resolve(projectRoot, normTarget));
+
+    if (protectedMatch && !isNewAdrWrite) {
       return {
         allowed: false,
         reason: `Target path "${targetPath}" is protected under rule "${protectedMatch}". Direct agent alteration requires human authorization.`,
@@ -674,6 +713,16 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
   // 5. Check Shell Execution Boundaries & Safety Invariants
   if (action === "exec") {
     const cmd = (context.command || targetPath || "").trim();
+
+    // 5.0. Prevent autonomous agents from invoking human sign-off commands via the gateway
+    if (/\bapprove:change\b/i.test(cmd)) {
+      return {
+        allowed: false,
+        reason:
+          "Autonomous agents cannot invoke 'approve:change' to self-authorize protected file modifications. Human sign-off must be run directly by a human.",
+        rule: "forbiddenActions:selfApproval",
+      };
+    }
 
     // 5a. Mutating or targeting protected paths via shell commands
     for (const p of contract.protectedPaths) {
@@ -884,7 +933,8 @@ export function formatAgentAuditTerminal(result) {
       const isProt = isPathProtected(f);
       const hasFileViolation =
         Boolean(result.fileViolations?.[f]?.length) || result.violations.some((v) => v.includes(`"${f}"`));
-      const tag = isProt ? "[BLOCKED: PROTECTED]" : hasFileViolation ? "[BLOCKED]" : "[ALLOWED]";
+      const tag =
+        hasFileViolation && isProt ? "[BLOCKED: PROTECTED]" : hasFileViolation ? "[BLOCKED]" : "[ALLOWED]";
       lines.push(`  ${tag} ${f}`);
     }
   }

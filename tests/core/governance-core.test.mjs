@@ -4513,5 +4513,174 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("rules and new:adr commit cleanly with agent hooks; existing ADR edits fail; approve:change authorizes exact SHA (#39)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-39-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // Bootstrap clean project with docs, contract, and initial commit
+        const initRes = spawnSync(process.execPath, [cliBin, "init", "Clinic API"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(initRes.status, 0, `init failed: ${initRes.stderr}`);
+        assert.equal(initAgentContract(tempDir), true);
+
+        // Seed an existing ADR in the initial commit
+        const adr1Res = spawnSync(process.execPath, [cliBin, "new:adr", "Use SQLite"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(adr1Res.status, 0, `new:adr 1 failed: ${adr1Res.stderr}`);
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: initial commit"', { cwd: tempDir });
+
+        // Install pre-commit agent hook wired directly to local CLI
+        const hooksDir = join(tempDir, ".git", "hooks");
+        mkdirSync(hooksDir, { recursive: true });
+        writeFileSync(
+          join(hooksDir, "pre-commit"),
+          `#!/usr/bin/env sh\nnode "${cliBin.replace(/\\/g, "/")}" agent:audit || exit 1\n`,
+          "utf8",
+        );
+
+        // 1. governance rules + commit passes with agent hook installed
+        const rulesRes = spawnSync(process.execPath, [cliBin, "rules"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(rulesRes.status, 0, `rules failed: ${rulesRes.stderr}`);
+        assert.match(readFileSync(join(tempDir, "CLAUDE.md"), "utf8"), /governance approve:change/);
+
+        execSync("git add -A", { cwd: tempDir });
+        const rulesAudit = auditAgentChanges(tempDir);
+        assert.equal(
+          rulesAudit.passed,
+          true,
+          `Expected governance rules output to pass agent:audit, got: ${rulesAudit.violations.join("; ")}`,
+        );
+        const rulesAuditText = formatAgentAuditTerminal(rulesAudit);
+        assert.equal(
+          rulesAuditText.includes("[BLOCKED: PROTECTED]"),
+          false,
+          "Authorized rule files must not display [BLOCKED: PROTECTED]",
+        );
+
+        const rulesCommit = spawnSync(
+          "git",
+          ["commit", "--no-gpg-sign", "-m", "chore(agents): share one rule set across agents"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(
+          rulesCommit.status,
+          0,
+          `Expected commit of governance rules to succeed with hook, got: ${rulesCommit.stderr}`,
+        );
+
+        // 2. governance new:adr + commit passes with agent hook installed
+        const adr2Res = spawnSync(process.execPath, [cliBin, "new:adr", "Send reminders by SMS"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(adr2Res.status, 0, `new:adr 2 failed: ${adr2Res.stderr}`);
+
+        execSync("git add -A", { cwd: tempDir });
+        const adr2Audit = auditAgentChanges(tempDir);
+        assert.equal(
+          adr2Audit.passed,
+          true,
+          `Expected new ADR to pass agent:audit, got: ${adr2Audit.violations.join("; ")}`,
+        );
+
+        const adr2Commit = spawnSync(
+          "git",
+          ["commit", "--no-gpg-sign", "-m", "docs(adr): record ADR-0002 send reminders by SMS"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(
+          adr2Commit.status,
+          0,
+          `Expected commit of new ADR to succeed with hook, got: ${adr2Commit.stderr}`,
+        );
+
+        // 3. Editing an existing ADR still fails agent:audit (PROTECTED PATH + modifyExistingAdrs)
+        const existingAdrPath = join(tempDir, "docs", "foundation", "adr", "0001-use-sqlite.md");
+        writeFileSync(
+          existingAdrPath,
+          readFileSync(existingAdrPath, "utf8") + "\n<!-- unauthorized edit -->\n",
+          "utf8",
+        );
+        const existingAdrAudit = auditAgentChanges(tempDir);
+        assert.equal(existingAdrAudit.passed, false, "Editing an existing ADR must fail agent:audit");
+        assert.ok(
+          existingAdrAudit.violations.some((v) => v.includes("PROTECTED PATH")),
+          `Expected PROTECTED PATH violation, got: ${existingAdrAudit.violations.join("; ")}`,
+        );
+        assert.ok(
+          existingAdrAudit.violations.some((v) => v.includes("existing ADR")),
+          `Expected modifyExistingAdrs violation, got: ${existingAdrAudit.violations.join("; ")}`,
+        );
+
+        // Reset existing ADR before testing human sign-off
+        execSync("git checkout -- docs/foundation/adr/0001-use-sqlite.md", { cwd: tempDir });
+
+        // 4. Human sign-off (governance approve:change) allows exactly the signed SHA and nothing else
+        const depsPath = join(tempDir, "docs", "standards", "dependencies.md");
+        const originalDeps = readFileSync(depsPath, "utf8");
+        writeFileSync(depsPath, originalDeps + "\n| zod | ^3.24.0 | Runtime schema validation |\n", "utf8");
+
+        // Before sign-off: blocked with actionable hint
+        const beforeSignoff = auditAgentChanges(tempDir);
+        assert.equal(beforeSignoff.passed, false);
+        assert.ok(
+          beforeSignoff.violations.some((v) => v.includes("governance approve:change")),
+          "Protected path violation must hint governance approve:change",
+        );
+
+        // Autonomous agent cannot self-approve via governance exec
+        const selfApproveCheck = canAgentExecuteAction(
+          "exec",
+          "governance approve:change docs/standards/dependencies.md --actor=agent",
+          { projectRoot: tempDir },
+        );
+        assert.equal(selfApproveCheck.allowed, false, "Agent must not invoke approve:change via exec");
+        assert.equal(selfApproveCheck.rule, "forbiddenActions:selfApproval");
+
+        // Human records sign-off via CLI
+        const signoffRes = spawnSync(
+          process.execPath,
+          [cliBin, "approve:change", "docs/standards/dependencies.md", "--actor=Muath"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(signoffRes.status, 0, `approve:change failed: ${signoffRes.stderr}`);
+        assert.match(signoffRes.stdout, /Human sign-off recorded for "docs\/standards\/dependencies\.md"/);
+
+        // Exact signed SHA passes audit and hook commit
+        execSync("git add docs/standards/dependencies.md", { cwd: tempDir });
+        const afterSignoff = auditAgentChanges(tempDir);
+        assert.equal(
+          afterSignoff.passed,
+          true,
+          `Expected signed-off change to pass, got: ${afterSignoff.violations.join("; ")}`,
+        );
+
+        // Modifying the file by even 1 byte after sign-off immediately invalidates the SHA binding
+        writeFileSync(depsPath, readFileSync(depsPath, "utf8") + " ", "utf8");
+        const tamperedAfterSignoff = auditAgentChanges(tempDir);
+        assert.equal(
+          tamperedAfterSignoff.passed,
+          false,
+          "Any edit after approve:change must invalidate the SHA-256 sign-off",
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

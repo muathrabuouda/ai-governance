@@ -64,6 +64,7 @@ import {
   executeAgentAction,
   getAgentExecutionHistory,
   formatArgvForDisplay,
+  approveProtectedChange,
 } from "../scripts/gateway.mjs";
 import {
   computeNextTag,
@@ -972,6 +973,33 @@ const COMMANDS = {
       console.log(formatTraceabilityTerminal(matrix, storyFilter));
     },
   },
+  "approve:change": {
+    description:
+      "Record SHA-256 + HEAD bound human sign-off for a protected file: governance approve:change <path> --actor=<name> [--reason=<text>]",
+    action: () => {
+      assertAllowedFlags("approve:change", args, { prefixes: ["--actor=", "--reason="] });
+      const actorFlag = args.find((a) => a.startsWith("--actor="));
+      const reasonFlag = args.find((a) => a.startsWith("--reason="));
+      const actor = actorFlag ? actorFlag.replace("--actor=", "").trim() : "";
+      const reason = reasonFlag ? reasonFlag.replace("--reason=", "").trim() : undefined;
+      const targetArgs = args.filter((a) => !a.startsWith("--actor=") && !a.startsWith("--reason="));
+      const targetPath = targetArgs[0];
+
+      if (!targetPath || !actor) {
+        console.error("Usage: governance approve:change <path> --actor=<name> [--reason=<text>]");
+        process.exit(1);
+      }
+
+      const res = approveProtectedChange(targetPath, { actor, reason }, process.cwd());
+      if (!res.approved) {
+        console.error(`[FAIL] Human sign-off rejected: ${res.error}`);
+        process.exit(1);
+      }
+      console.log(
+        `[PASS] Human sign-off recorded for "${res.target}" by ${res.actor} (HEAD: ${res.head.slice(0, 7)}, SHA-256: ${res.sha256.slice(0, 12)}...)`,
+      );
+    },
+  },
   "agent:audit": {
     description: "Audit working tree changes against Agent Governance Contract rules and protected paths",
     action: () => {
@@ -1373,6 +1401,7 @@ ${Object.entries(COMMANDS)
       "agent:check",
       "agent:log",
       "agent:install-hook",
+      "approve:change",
       "exec",
     ].includes(cmd),
   )

@@ -7,13 +7,30 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, chmodSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentContract } from "./agent-control.mjs";
+import { recordGovernanceWrite } from "./gateway.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
 const templatesRootDir = resolve(rootDir, "templates");
+
+/**
+ * Resolves the workspace project root containing a given target documentation directory.
+ *
+ * @param {string} targetDocsDir
+ * @returns {string}
+ */
+function resolveWorkspaceRoot(targetDocsDir) {
+  const absDocs = resolve(targetDocsDir);
+  const absCwd = resolve(process.cwd());
+  const relFromCwd = relative(absCwd, absDocs);
+  if (relFromCwd && !relFromCwd.startsWith("..") && !relFromCwd.includes(":")) {
+    return absCwd;
+  }
+  return resolve(absDocs, "..");
+}
 
 /**
  * Normalizes text to a URL/filename-safe slug.
@@ -270,6 +287,7 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
       return tail.length > 0 ? `${formattedStory}\n\n` : `${formattedStory}\n`;
     });
     writeFileSync(specPath, currentContent, "utf8");
+    recordGovernanceWrite(specPath, "new:story", resolveWorkspaceRoot(targetDocsDir));
     console.log(
       `\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") replaced placeholder in foundation/02-spec.md`,
     );
@@ -308,6 +326,7 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
     }
 
     writeFileSync(specPath, currentContent, "utf8");
+    recordGovernanceWrite(specPath, "new:story", resolveWorkspaceRoot(targetDocsDir));
     console.log(
       `\n[PASS] [SUCCESS] Story ${storyNumber} ("${title}") ${insertedInSection4 ? "inserted into Section 4 of" : "appended to"} foundation/02-spec.md`,
     );
@@ -321,6 +340,7 @@ export function addStory(storyNumber, title, targetDocsDir = getDocsDir()) {
     if (!progressContent.includes(`Story ${storyNumber}:`)) {
       progressContent += progressEntry;
       writeFileSync(progressPath, progressContent, "utf8");
+      recordGovernanceWrite(progressPath, "new:story", resolveWorkspaceRoot(targetDocsDir));
       console.log(`[PASS] [UPDATED] lifecycle/progress.md updated with Story ${storyNumber}`);
     }
   }
@@ -367,6 +387,7 @@ export function addAdr(title, targetDocsDir = getDocsDir()) {
     .replace(/\{\{DATE\}\}/g, today);
 
   writeFileSync(destPath, content, "utf8");
+  recordGovernanceWrite(destPath, "new:adr", resolveWorkspaceRoot(targetDocsDir));
   console.log(`\n[PASS] [CREATED] ADR created at docs/foundation/adr/${fileName}`);
   return true;
 }
@@ -529,6 +550,7 @@ export function addThreatModel(storyNumber, title = "Feature Security", targetDo
     .replace(/\{\{DATE\}\}/g, today);
 
   writeFileSync(destPath, content, "utf8");
+  recordGovernanceWrite(destPath, "new:threat", resolveWorkspaceRoot(targetDocsDir));
   console.log(`\n[PASS] [CREATED] Threat model created at docs/lifecycle/threat-model/${fileName}`);
   return true;
 }
@@ -581,6 +603,7 @@ export function buildManagedAgentRules(projectRoot = process.cwd()) {
 ${gatewayLines.join("\n")}
 - The following paths are strictly protected from automated agent modification without explicit human signoff:
 ${protectedBullets}
+- Human Sign-Off: When a human intentionally modifies a protected file, record a SHA-256-bound approval with \`governance approve:change <path> --actor=<name>\` before committing.
 - Modifying protected paths or deleting test files will cause an immediate failure during "governance agent:audit".
 ${AGENT_RULES_END_TAG}`;
 }
@@ -620,17 +643,23 @@ export function generateAgentRules(projectRoot = process.cwd()) {
   }
 
   // 1. .cursorrules
-  safeMergeFile(resolve(projectRoot, ".cursorrules"));
+  const cursorRulesPath = resolve(projectRoot, ".cursorrules");
+  safeMergeFile(cursorRulesPath);
+  recordGovernanceWrite(cursorRulesPath, "rules", projectRoot);
   console.log(`  [PASS] [MANAGED] .cursorrules`);
 
   // 2. CLAUDE.md
-  safeMergeFile(resolve(projectRoot, "CLAUDE.md"));
+  const claudeRulesPath = resolve(projectRoot, "CLAUDE.md");
+  safeMergeFile(claudeRulesPath);
+  recordGovernanceWrite(claudeRulesPath, "rules", projectRoot);
   console.log(`  [PASS] [MANAGED] CLAUDE.md`);
 
   // 3. .github/copilot-instructions.md
   const githubDir = resolve(projectRoot, ".github");
   if (!existsSync(githubDir)) mkdirSync(githubDir, { recursive: true });
-  safeMergeFile(resolve(githubDir, "copilot-instructions.md"));
+  const copilotRulesPath = resolve(githubDir, "copilot-instructions.md");
+  safeMergeFile(copilotRulesPath);
+  recordGovernanceWrite(copilotRulesPath, "rules", projectRoot);
   console.log(`  [PASS] [MANAGED] .github/copilot-instructions.md`);
 
   console.log(

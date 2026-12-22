@@ -10,7 +10,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, relative, resolve } from "node:path";
 import { canAgentExecuteAction, loadAgentContract } from "./agent-control.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
 
@@ -843,6 +843,115 @@ export function verifyGatewayEnforcement(projectRoot = process.cwd()) {
     unloggedFiles,
     totalFiles: modifiedFiles.length,
     totalLogged: history.length,
+  };
+}
+
+/**
+ * Records an authorized file write performed directly by a Governance CLI scaffolding
+ * command (`rules`, `new:adr`, `new:threat`, `new:story`) into `agent-execution.log`,
+ * bound to the current Git HEAD and exact file SHA-256 digest.
+ *
+ * @param {string} targetPath - Relative or absolute path of the written file
+ * @param {string} commandName - Governance CLI command name (e.g. "rules", "new:adr")
+ * @param {string} [projectRoot] - Project root directory
+ * @returns {{ target: string, head: string, sha256: string|null }}
+ */
+export function recordGovernanceWrite(targetPath, commandName, projectRoot = process.cwd()) {
+  const absRoot = resolve(projectRoot);
+  const absTarget = resolve(absRoot, targetPath);
+  const relPath = relative(absRoot, absTarget).replace(/\\/g, "/").replace(/^\.\//, "");
+  const head = getCurrentHeadSha(absRoot);
+  const sha256 = computeFileSha256(absTarget);
+
+  if (sha256) {
+    logAgentExecution(
+      {
+        status: "SUCCESS",
+        actor: `governance:${commandName}`,
+        action: "write",
+        target: relPath,
+        head,
+        sha256,
+        reason: `Authorized write by governance ${commandName}`,
+      },
+      absRoot,
+    );
+  }
+
+  return { target: relPath, head, sha256 };
+}
+
+/**
+ * Records an explicit human sign-off for a modified or deleted protected file,
+ * cryptographically bound to the file's exact current SHA-256 digest (or "DELETED")
+ * and the repository's current Git HEAD commit SHA.
+ *
+ * @param {string} targetPath - Relative or absolute path of the file being approved
+ * @param {{ actor?: string, reason?: string }} [options] - Sign-off metadata
+ * @param {string} [projectRoot] - Project root directory
+ * @returns {{ approved: boolean, target?: string, actor?: string, head?: string, sha256?: string, error?: string }}
+ */
+export function approveProtectedChange(targetPath, options = {}, projectRoot = process.cwd()) {
+  if (!targetPath || typeof targetPath !== "string" || !targetPath.trim()) {
+    return { approved: false, error: "Target file path is required." };
+  }
+
+  const rawActor = typeof options.actor === "string" ? options.actor.trim() : "";
+  if (!rawActor) {
+    return { approved: false, error: "Human actor identity is required via --actor=<name>." };
+  }
+  if (/^(?:governance:|autonomous_agent$)/i.test(rawActor)) {
+    return {
+      approved: false,
+      error: `Invalid human actor "${rawActor}". Sign-off must be attributed to a human identity.`,
+    };
+  }
+
+  const absRoot = resolve(projectRoot);
+  const absTarget = resolve(absRoot, targetPath);
+  const relPath = relative(absRoot, absTarget).replace(/\\/g, "/").replace(/^\.\//, "");
+
+  if (!relPath || relPath.startsWith("..") || relPath.includes("/../")) {
+    return {
+      approved: false,
+      error: `Target path "${targetPath}" resolves outside the project root.`,
+    };
+  }
+
+  const sha256 = computeFileSha256(absTarget);
+  if (!sha256) {
+    return {
+      approved: false,
+      error: `Cannot compute SHA-256 digest for "${relPath}" (directories cannot be signed off directly).`,
+    };
+  }
+
+  const head = getCurrentHeadSha(absRoot);
+  const actorToken = rawActor.replace(/\s+/g, "_");
+  const reasonText =
+    typeof options.reason === "string" && options.reason.trim()
+      ? options.reason.trim()
+      : `Human sign-off by ${rawActor}`;
+
+  logAgentExecution(
+    {
+      status: "SUCCESS",
+      actor: `human:${actorToken}`,
+      action: "human_signoff",
+      target: relPath,
+      head,
+      sha256,
+      reason: reasonText,
+    },
+    absRoot,
+  );
+
+  return {
+    approved: true,
+    target: relPath,
+    actor: rawActor,
+    head,
+    sha256,
   };
 }
 
