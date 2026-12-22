@@ -4193,5 +4193,76 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("threat model gate rejects stub 'What we protect: TBD' and repeated 'same as above' cells (#33)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-33-"));
+      try {
+        const lifecycleDir = join(tempDir, "docs", "lifecycle");
+        const threatDir = join(lifecycleDir, "threat-model");
+        mkdirSync(threatDir, { recursive: true });
+        writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel booking\n", "utf8");
+
+        const threatPath = join(threatDir, "story-1.md");
+
+        // 1. "What we protect: TBD" with real STRIDE rows -> MUST FAIL
+        writeFileSync(
+          threatPath,
+          `# Threat model — story 1: Cancel booking
+
+What we protect: TBD
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Another patient cancels | Verify session owner ID | cancel.test.ts |
+| Tampering | Invalid status change | Enforce state machine | state.test.ts |
+`,
+          "utf8",
+        );
+        const stubProtect = verifyThreatModelCoverage(tempDir);
+        assert.equal(stubProtect.ok, false);
+        assert.match(stubProtect.violations[0], /What we protect.*TBD/i);
+
+        // 2. Identical text "same as above" in every cell -> MUST FAIL and name the rows
+        writeFileSync(
+          threatPath,
+          `# Threat model — story 1: Cancel booking
+
+What we protect: Patient appointment ownership and availability.
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | same as above | same as above | same as above |
+| Tampering | same as above | same as above | same as above |
+`,
+          "utf8",
+        );
+        const dupCells = verifyThreatModelCoverage(tempDir);
+        assert.equal(dupCells.ok, false);
+        assert.match(dupCells.violations[0], /Spoofing.*Tampering/);
+
+        // 3. Real "What we protect" + distinct STRIDE analysis -> PASSES
+        writeFileSync(
+          threatPath,
+          `# Threat model — story 1: Cancel booking
+
+What we protect: Patient appointment ownership and availability.
+
+| Threat (STRIDE) | How it could happen here | Control | Test or check |
+| :-- | :-- | :-- | :-- |
+| Spoofing | Another patient cancels | Verify session owner ID | cancel.test.ts |
+| Tampering | Invalid status change | Enforce state machine | state.test.ts |
+`,
+          "utf8",
+        );
+        const valid = verifyThreatModelCoverage(tempDir);
+        assert.equal(
+          valid.ok,
+          true,
+          `Expected valid threat model to pass, got: ${valid.violations.join("; ")}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

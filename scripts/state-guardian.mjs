@@ -1518,7 +1518,15 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs", 
     };
   }
 
-  // Inspect STRIDE Markdown table rows: every row must have real scenario/control/check text
+  // Check "What we protect:" line when present (reject empty or filler values such as TBD/TODO/N/A)
+  const protectMatch = threatContent.match(/^\s*(?:\*\*)?What\s+we\s+protect(?:\*\*)?\s*:\s*(.*)$/im);
+  const protectValue = protectMatch ? (protectMatch[1] || "").trim() : null;
+  const protectStubReason =
+    protectMatch && isStubOrTrivialCell(protectValue)
+      ? `unfilled/stub "What we protect" line ("${protectValue || "empty"}")`
+      : null;
+
+  // Inspect STRIDE Markdown table rows: every row must have real, distinct scenario/control/check text
   // or an explicit "Out of scope" justification (not filler tokens like TBD, TODO, N/A, xxx, -, ?)
   const rawTableRows = threatContent
     .split(/\r?\n/)
@@ -1527,8 +1535,12 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs", 
     .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
     .filter((l) => !/^\|\s*Threat\s*\(STRIDE\)/i.test(l));
 
+  const normalizeCellText = (c) => c.toLowerCase().replace(/\s+/g, " ").trim();
   const unfilledRows = [];
   const substantiveTableRows = [];
+  const tableCellFreq = new Map();
+  const nonOutOfScopeRowNames = [];
+  let totalTableAnalysisCells = 0;
 
   for (const row of rawTableRows) {
     const cells = row
@@ -1540,18 +1552,49 @@ export function validateThreatModelFile(threatFile, storyNum, docsRel = "docs", 
     const analysisCells = cells.length > 1 ? cells.slice(1) : cells;
     const isExplicitOutOfScope = analysisCells.some((c) => /out\s+of\s+scope/i.test(c));
     const realCells = analysisCells.filter((c) => !isStubOrTrivialCell(c));
+    const distinctInRow = new Set(realCells.map(normalizeCellText));
 
-    if (isExplicitOutOfScope || realCells.length >= 2) {
+    if (isExplicitOutOfScope) {
       substantiveTableRows.push(row);
+    } else if (realCells.length >= 2 && distinctInRow.size >= 2) {
+      substantiveTableRows.push(row);
+      nonOutOfScopeRowNames.push(rowName);
+      for (const c of realCells) {
+        const norm = normalizeCellText(c);
+        tableCellFreq.set(norm, (tableCellFreq.get(norm) || 0) + 1);
+        totalTableAnalysisCells++;
+      }
     } else {
       unfilledRows.push(rowName);
     }
   }
 
   if (rawTableRows.length > 0 && unfilledRows.length > 0) {
+    const extraProtect = protectStubReason ? ` and ${protectStubReason}` : "";
     return {
       ok: false,
-      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} has unfilled/stub row(s): ${unfilledRows.join(", ")}. Replace filler values (e.g. TBD/TODO/N/A) with real scenario, control, and check text (or explicit "Out of scope: <reason>").`,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} has unfilled/stub row(s): ${unfilledRows.join(", ")}${extraProtect}. Replace filler or duplicate values with distinct scenario, control, and check text (or explicit "Out of scope: <reason>").`,
+    };
+  }
+
+  // Detect copy-pasted repetition across rows (e.g., majority of STRIDE cells contain the same text)
+  if (nonOutOfScopeRowNames.length >= 2 && totalTableAnalysisCells >= 4) {
+    let maxFreq = 0;
+    for (const count of tableCellFreq.values()) {
+      if (count > maxFreq) maxFreq = count;
+    }
+    if (tableCellFreq.size <= 2 || maxFreq / totalTableAnalysisCells >= 0.6) {
+      return {
+        ok: false,
+        reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} repeats identical text across rows (${nonOutOfScopeRowNames.join(", ")}). Provide distinct threat analysis per STRIDE category.`,
+      };
+    }
+  }
+
+  if (protectStubReason) {
+    return {
+      ok: false,
+      reason: `Story ${storyNum}: STRIDE Threat Model at ${relLabel} has an ${protectStubReason}. Describe the concrete assets or invariants being protected.`,
     };
   }
 
