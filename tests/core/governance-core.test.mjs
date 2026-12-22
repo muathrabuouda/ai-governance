@@ -3733,5 +3733,63 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance verdict exits 1 with [INTEGRITY FAILURE] when detached GPG signature is invalid (#25)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-25-"));
+      try {
+        const verdict = generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "test_suite",
+                name: "Automated Test Suite",
+                required: true,
+                status: GateStatus.PASSED,
+                passed: true,
+                blocking: false,
+                message: "All tests passed",
+              },
+            ],
+            policy: DEFAULT_POLICY,
+            stacks: [{ name: "Node.js", type: "node", hasInstalledDeps: true }],
+            startTime: Date.now() - 10,
+          },
+          tempDir,
+        );
+        assert.equal(verdict.verdict, "APPROVED");
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Unsigned verdict keeps normal APPROVED output and exit 0
+        const unsignedRun = spawnSync(process.execPath, [cliBin, "verdict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(unsignedRun.status, 0);
+        assert.match(unsignedRun.stdout, /Verdict:\s+APPROVED/);
+        assert.equal(unsignedRun.stdout.includes("[INTEGRITY FAILURE]"), false);
+
+        // 2. Register an approver and place an invalid detached .asc signature (simulating forged verdict with recomputed digest)
+        assert.equal(
+          registerAuthorizedApprover("173E65E275BE3CD344241ECC0F2E74E6E851065E", tempDir).added,
+          true,
+        );
+        writeFileSync(
+          join(tempDir, ".governance", "evidence", "verdict.json.asc"),
+          "-----BEGIN PGP SIGNATURE-----\nINVALID_FORGED_SIGNATURE_DATA\n-----END PGP SIGNATURE-----\n",
+          "utf8",
+        );
+
+        const badSigRun = spawnSync(process.execPath, [cliBin, "verdict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(badSigRun.status, 1, "governance verdict must exit 1 on invalid detached signature");
+        assert.match(badSigRun.stdout, /\[INTEGRITY FAILURE\]/);
+        assert.match(badSigRun.stdout, /TAMPERED \/ INVALID \(claimed: APPROVED\)/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

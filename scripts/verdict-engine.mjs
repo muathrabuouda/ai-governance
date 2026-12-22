@@ -470,8 +470,8 @@ export function verifyVerdictIntegrity(projectRoot = process.cwd()) {
     );
   }
 
-  const tampered = !digestValid || !consistentVerdict;
-  const valid = !tampered && (!signaturePresent || sigVerification.verified);
+  const tampered = !digestValid || !consistentVerdict || (signaturePresent && !sigVerification.verified);
+  const valid = !tampered;
 
   return {
     valid,
