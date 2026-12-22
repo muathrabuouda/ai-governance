@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.22](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.22) - 2026-12-22
+
+### Fixed
+
+- Added `--strict` enforcement in `scripts/check-deps.mjs` so missing `package-lock.json` fails the `dependencies` gate under `strict` / `failOnWarning`, and surfaced the lockfile warning in `verdict.json` and `report.md` under `standard` (#22).
+- Captured structured `findings` arrays across `spec_integrity`, `threat_modeling`, `secrets` (file/line/rule only, never secret values), `dependencies`, and `git_audit` in `verdict.json` and rendered a `### Detailed Gate Findings` section in `report.md` (#23).
+- Updated advisory `on_missing: "warn"` gates to return `REQUIRES_REVIEW` instead of `SKIPPED`, aligned `formatting` and `static_analysis` under `standard`, removed repeated `[WARN]`/`[FAIL]`/`[INFO]` prefixes from stored gate messages, and replaced raw `not_configured` enum text with plain English (#24).
+
 ## [v1.02.21](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.21) - 2026-12-21
 
 ### Fixed
