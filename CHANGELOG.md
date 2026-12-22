@@ -5,6 +5,13 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.27](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.27) - 2026-12-22
+
+### Fixed
+
+- Validated the `"What we protect:"` line in `validateThreatModelFile()` against stub/filler values (`TBD`, `TODO`, `N/A`, etc.) and rejected STRIDE rows with duplicate cells or copy-pasted repetition across rows such as `"same as above"` (#33).
+- Added `--strict` as an alias for `--profile=strict` in `governance check` and enforced fail-closed unknown flag rejection (`assertAllowedFlags()`) across CLI commands so typos never silently weaken verification (#34).
+
 ## [v1.02.26](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.26) - 2026-12-22
 
 ### Fixed
