@@ -402,24 +402,50 @@ const COMMANDS = {
 
       // 4. Dependencies Verification Gate
       console.log("\n[STAGE 4/9] Verifying Dependencies Pinning and Approvals...");
-      const depsResult = spawnSync(
-        process.execPath,
-        [resolve(rootDir, "scripts/check-deps.mjs"), process.cwd()],
-        {
-          stdio: "inherit",
-        },
-      );
-      const g4 = evaluateGate(
-        "dependencies",
-        {
-          status: depsResult.status === 0 ? GateStatus.PASSED : GateStatus.FAILED,
-          message:
-            depsResult.status === 0
-              ? "All dependencies pinned and verified"
-              : "Dependencies verification failed",
-        },
-        policy,
-      );
+      const isStrictDeps = policy.profile === "strict" || Boolean(policy.fail_on_warning);
+      const depsArgs = [resolve(rootDir, "scripts/check-deps.mjs"), process.cwd()];
+      if (isStrictDeps) depsArgs.push("--strict");
+      const depsResult = spawnSync(process.execPath, depsArgs, {
+        encoding: "utf8",
+      });
+      if (depsResult.stdout) process.stdout.write(depsResult.stdout);
+      if (depsResult.stderr) process.stderr.write(depsResult.stderr);
+
+      const depsStderrLines = String(depsResult.stderr || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const depsWarnings = depsStderrLines
+        .filter((l) => /^warning:/i.test(l))
+        .map((l) => l.replace(/^warning:\s*/i, ""));
+
+      let g4Input;
+      if (depsResult.status !== 0) {
+        g4Input = {
+          status: GateStatus.FAILED,
+          message: "Dependencies verification failed",
+        };
+      } else if (depsWarnings.length > 0) {
+        g4Input = {
+          status: GateStatus.REQUIRES_REVIEW,
+          message: depsWarnings.join("; "),
+        };
+      } else {
+        g4Input = {
+          status: GateStatus.PASSED,
+          message: "All dependencies pinned and verified",
+        };
+      }
+
+      const g4 =
+        g4Input.status === GateStatus.REQUIRES_REVIEW && !isStrictDeps
+          ? {
+              passed: true,
+              blocking: false,
+              status: GateStatus.REQUIRES_REVIEW,
+              message: depsWarnings.join("; "),
+            }
+          : evaluateGate("dependencies", g4Input, policy);
       gateResults.push({
         key: "dependencies",
         name: policy.gates.dependencies.name,

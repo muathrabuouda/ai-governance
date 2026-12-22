@@ -3534,5 +3534,51 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("missing package-lock.json fails check-deps under --strict and surfaces warning in verdict under standard (#22)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-22-"));
+      try {
+        const standardsDir = join(tempDir, "docs", "standards");
+        mkdirSync(standardsDir, { recursive: true });
+        writeFileSync(
+          join(standardsDir, "dependencies.md"),
+          "# Approved Dependencies\n| Package | Version | License |\n| :--- | :--- | :--- |\n",
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({ name: "tmp-lock-22", version: "1.0.0" }),
+          "utf8",
+        );
+
+        const depsScript = join(process.cwd(), "scripts", "check-deps.mjs");
+
+        // 1. Non-strict: warns on stderr and exits 0
+        const stdRes = spawnSync(process.execPath, [depsScript, tempDir], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(stdRes.status, 0);
+        assert.match(stdRes.stderr, /warning: no package-lock\.json/i);
+
+        // 2. Strict: fails with exit 1 and [FAIL] on missing package-lock.json
+        const strictRes = spawnSync(process.execPath, [depsScript, tempDir, "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(strictRes.status, 1, "check-deps --strict must fail when package-lock.json is missing");
+        assert.match(strictRes.stderr, /\[FAIL\] no package-lock\.json/i);
+
+        // 3. Once package-lock.json exists, --strict passes cleanly
+        writeFileSync(join(tempDir, "package-lock.json"), "{}", "utf8");
+        const strictOk = spawnSync(process.execPath, [depsScript, tempDir, "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(strictOk.status, 0);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

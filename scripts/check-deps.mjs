@@ -1,10 +1,13 @@
 // Dependency gate: every dependency is pinned to an exact version AND approved in docs/dependencies.md.
-// Usage: node scripts/check-deps.mjs [targetDir]   (exit 1 on any problem)
+// Usage: node scripts/check-deps.mjs [targetDir] [--strict]   (exit 1 on any problem)
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 
-const targetDir = process.argv[2] ?? process.cwd();
+const cliArgs = process.argv.slice(2);
+const isStrict = cliArgs.includes("--strict");
+const positionalArgs = cliArgs.filter((a) => !a.startsWith("-"));
+const targetDir = positionalArgs[0] ?? process.cwd();
 const pkgPath = resolve(targetDir, "package.json");
 
 if (!existsSync(pkgPath)) {
@@ -53,8 +56,14 @@ for (const [name, range] of Object.entries(deps)) {
       problems.push(`${name}: license ${row.license} is not allowed`);
   }
 }
-if (!existsSync(resolve(targetDir, "package-lock.json")))
-  console.error("warning: no package-lock.json — CI must use `npm ci` with a committed lockfile");
+if (!existsSync(resolve(targetDir, "package-lock.json"))) {
+  const lockMsg = "no package-lock.json — CI must use `npm ci` with a committed lockfile";
+  if (isStrict) {
+    problems.push(lockMsg);
+  } else {
+    console.error(`warning: ${lockMsg}`);
+  }
+}
 
 if (problems.length) {
   console.error(problems.map((p) => "[FAIL] " + p).join("\n"));
