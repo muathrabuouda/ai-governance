@@ -276,11 +276,18 @@ export function generateReportMarkdown(verdict) {
 
   const stackList = verdict.stacks.map((s) => `- **${s.name}** (${s.type})`).join("\n");
 
-  const gitAttest = verdict.gitAttestation || verdict.attestation || {};
-  const sigStatus = gitAttest.commitSignatureStatus || gitAttest.signatureStatus || "N";
+  // Derive displayed provenance from the hashed attestation block first (never solely from unhashed mirrors)
+  const hashedAttest = verdict.attestation || {};
+  const gitAttest = verdict.gitAttestation || hashedAttest;
+  const displayAuthor = hashedAttest.userName
+    ? `${hashedAttest.userName} <${hashedAttest.userEmail || "unknown"}>`
+    : gitAttest.author || "Unknown <unknown>";
+  const displayCommitSha = hashedAttest.commitSha || gitAttest.commitSha || "0000000000";
+  const displayTreeHash = hashedAttest.treeHash || gitAttest.treeHash || "0000000000";
+  const sigStatus = hashedAttest.signatureStatus || gitAttest.commitSignatureStatus || "N";
   const gitSigDescription =
     sigStatus === "G"
-      ? `Valid (Signed by ${gitAttest.commitSignerName || gitAttest.signerName || "Verified Key"} [${gitAttest.commitSignerKey || gitAttest.signerKey || "GPG/SSH"}])`
+      ? `Valid (Signed by ${hashedAttest.signerName || gitAttest.commitSignerName || "Verified Key"} [${hashedAttest.signerKey || gitAttest.commitSignerKey || "GPG/SSH"}])`
       : sigStatus === "N"
         ? "Unsigned"
         : `Status ${sigStatus}`;
@@ -313,8 +320,8 @@ export function generateReportMarkdown(verdict) {
 
 ## Git Provenance & Commit Attestation
 
-- **Committer:** ${gitAttest.author || `${gitAttest.userName || "Unknown"} <${gitAttest.userEmail || "unknown"}>`}
-- **Git Commit:** \`${(gitAttest.commitSha || "0000000000").slice(0, 10)}\` (Tree: \`${(gitAttest.treeHash || "0000000000").slice(0, 10)}\`)
+- **Committer:** ${displayAuthor}
+- **Git Commit:** \`${displayCommitSha.slice(0, 10)}\` (Tree: \`${displayTreeHash.slice(0, 10)}\`)
 - **Git Commit Signature:** ${gitSigDescription}
 - **State Head Anchor:** \`${(verdict.attestation?.stateHeadAnchor || "unanchored").slice(0, 16)}...\`
 - **Policy Profile:** \`${verdict.policy.profile}\` (Fail on warning: ${verdict.policy.failOnWarning})
@@ -454,6 +461,35 @@ export function verifyVerdictIntegrity(projectRoot = process.cwd()) {
       consistentVerdict = false;
       violations.push(
         `Semantic inconsistency: verdict is "${data.verdict}" while ${blockingFailures.length} required blocking gate(s) failed.`,
+      );
+    }
+  }
+
+  // 2b. Provenance consistency check: unhashed gitAttestation fields must agree with hashed attestation
+  if (data.gitAttestation && data.attestation) {
+    const expectedAuthor = `${data.attestation.userName || "Unknown"} <${data.attestation.userEmail || "unknown"}>`;
+    if (
+      data.gitAttestation.commitSha !== undefined &&
+      data.gitAttestation.commitSha !== data.attestation.commitSha
+    ) {
+      consistentVerdict = false;
+      violations.push(
+        `Provenance tampering: gitAttestation.commitSha ("${data.gitAttestation.commitSha}") disagrees with hashed attestation.commitSha ("${data.attestation.commitSha}").`,
+      );
+    }
+    if (
+      data.gitAttestation.treeHash !== undefined &&
+      data.gitAttestation.treeHash !== data.attestation.treeHash
+    ) {
+      consistentVerdict = false;
+      violations.push(
+        `Provenance tampering: gitAttestation.treeHash ("${data.gitAttestation.treeHash}") disagrees with hashed attestation.treeHash ("${data.attestation.treeHash}").`,
+      );
+    }
+    if (data.gitAttestation.author !== undefined && data.gitAttestation.author !== expectedAuthor) {
+      consistentVerdict = false;
+      violations.push(
+        `Provenance tampering: gitAttestation.author ("${data.gitAttestation.author}") disagrees with hashed attestation ("${expectedAuthor}").`,
       );
     }
   }

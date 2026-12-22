@@ -3791,5 +3791,49 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("evidence:verify rejects forged gitAttestation.commitSha or author on unsigned verdict (#26)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-26-"));
+      try {
+        generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "test_suite",
+                name: "Automated Test Suite",
+                required: true,
+                status: GateStatus.PASSED,
+                passed: true,
+                blocking: false,
+                message: "All tests passed",
+              },
+            ],
+            policy: DEFAULT_POLICY,
+            stacks: [{ name: "Node.js", type: "node", hasInstalledDeps: true }],
+            startTime: Date.now() - 10,
+          },
+          tempDir,
+        );
+
+        const verdictPath = join(tempDir, ".governance", "evidence", "verdict.json");
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // Tamper unhashed gitAttestation.commitSha and author
+        const data = JSON.parse(readFileSync(verdictPath, "utf8"));
+        data.gitAttestation.commitSha = "deadbeef00000000000000000000000000000000";
+        data.gitAttestation.author = "Forged Person <forger@example.com>";
+        writeFileSync(verdictPath, JSON.stringify(data, null, 2), "utf8");
+
+        const verifyRes = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(verifyRes.status, 1, "evidence:verify must exit 1 when gitAttestation is forged");
+        assert.match(verifyRes.stderr, /Provenance tampering: gitAttestation\.commitSha/i);
+        assert.match(verifyRes.stderr, /Provenance tampering: gitAttestation\.author/i);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
