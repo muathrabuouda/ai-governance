@@ -345,6 +345,97 @@ _Generated automatically by AI Governance Platform — "No code without proof"_
 }
 
 /**
+ * Compares a verdict's recorded commit/tree against the current Git HEAD and working tree.
+ * Detects stale verdicts produced for older commits or modified working trees outside .governance/evidence/.
+ *
+ * @param {object} verdictData
+ * @param {string} [projectRoot]
+ * @returns {{
+ *   checked: boolean,
+ *   fresh: boolean,
+ *   commitMatches: boolean,
+ *   treeMatches: boolean,
+ *   dirtyWorkTree: boolean,
+ *   dirtyFiles: string[],
+ *   verdictCommit: string|null,
+ *   currentHead: string|null,
+ *   reason: string|null
+ * }}
+ */
+export function checkVerdictFreshness(verdictData, projectRoot = process.cwd()) {
+  const gitMeta = getGitAttestation(projectRoot);
+  const verdictCommit = verdictData?.attestation?.commitSha || null;
+  const verdictTree = verdictData?.attestation?.treeHash || null;
+  const zeroSha = "0000000000000000000000000000000000000000";
+
+  if (!gitMeta.isGit || !verdictCommit || verdictCommit === zeroSha) {
+    return {
+      checked: false,
+      fresh: true,
+      commitMatches: true,
+      treeMatches: true,
+      dirtyWorkTree: false,
+      dirtyFiles: [],
+      verdictCommit,
+      currentHead: gitMeta.isGit ? gitMeta.commitSha : null,
+      reason: null,
+    };
+  }
+
+  const currentHead = gitMeta.commitSha;
+  const currentTree = gitMeta.treeHash;
+  const commitMatches = verdictCommit === currentHead;
+  const treeMatches = !verdictTree || verdictTree === zeroSha || verdictTree === currentTree;
+
+  const dirtyFiles = [];
+  try {
+    const statusOut = execSync("git status --porcelain -uall", {
+      cwd: projectRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of statusOut.split(/\r?\n/)) {
+      if (line.length < 4) continue;
+      const rawPath = line.slice(3).trim();
+      const target = (rawPath.includes(" -> ") ? rawPath.split(" -> ")[1] : rawPath)
+        .replace(/^"|"$/g, "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
+      if (target === ".governance/evidence" || target.startsWith(".governance/evidence/")) {
+        continue;
+      }
+      dirtyFiles.push(target);
+    }
+  } catch {
+    // Non-fatal if git status fails
+  }
+
+  const dirtyWorkTree = dirtyFiles.length > 0;
+  const fresh = commitMatches && treeMatches && !dirtyWorkTree;
+
+  let reason = null;
+  if (!commitMatches) {
+    reason = `Verdict is for ${verdictCommit.slice(0, 7)}, HEAD is ${currentHead.slice(0, 7)}`;
+  } else if (!treeMatches) {
+    reason = `Verdict tree ${verdictTree.slice(0, 7)} differs from HEAD tree ${currentTree.slice(0, 7)}`;
+  } else if (dirtyWorkTree) {
+    reason = `Working tree has ${dirtyFiles.length} uncommitted change(s) outside .governance/evidence/`;
+  }
+
+  return {
+    checked: true,
+    fresh,
+    commitMatches,
+    treeMatches,
+    dirtyWorkTree,
+    dirtyFiles,
+    verdictCommit,
+    currentHead,
+    reason,
+  };
+}
+
+/**
  * Verifies the cryptographic content digest, semantic consistency, and detached GPG signature
  * of .governance/evidence/verdict.json.
  * Detects manual tampering even when no GPG signature is attached.
@@ -508,6 +599,7 @@ export function verifyVerdictIntegrity(projectRoot = process.cwd()) {
 
   const tampered = !digestValid || !consistentVerdict || (signaturePresent && !sigVerification.verified);
   const valid = !tampered;
+  const freshness = checkVerdictFreshness(data, projectRoot);
 
   return {
     valid,
@@ -520,6 +612,7 @@ export function verifyVerdictIntegrity(projectRoot = process.cwd()) {
     signatureVerified: sigVerification.verified,
     signerKey: sigVerification.signerKey || null,
     signatureError: sigVerification.error || null,
+    freshness,
     violations,
     verdict: data,
   };

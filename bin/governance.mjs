@@ -868,6 +868,18 @@ const COMMANDS = {
         console.log(`Detached GPG Sig:    [INFO] Not signed (run 'governance evidence:sign' to attest)`);
       }
 
+      if (res.freshness?.checked) {
+        if (res.freshness.fresh) {
+          console.log(
+            `Freshness:           [PASS] Matches HEAD (${res.freshness.currentHead.slice(0, 7)}) and clean working tree`,
+          );
+        } else if (requireSignature) {
+          console.log(`Freshness:           [FAIL] ${res.freshness.reason}`);
+        } else {
+          console.log(`Freshness:           [WARN] ${res.freshness.reason}`);
+        }
+      }
+
       if (res.violations.length > 0) {
         console.log(`----------------------------------------------------------------`);
         for (const v of res.violations) {
@@ -889,7 +901,8 @@ const COMMANDS = {
       }
       console.log(`================================================================\n`);
 
-      const passed = res.valid && (!requireSignature || res.signatureVerified);
+      const freshnessPassed = !requireSignature || !res.freshness?.checked || res.freshness.fresh;
+      const passed = res.valid && (!requireSignature || res.signatureVerified) && freshnessPassed;
       if (!passed) {
         process.exit(1);
       }

@@ -3835,5 +3835,90 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("evidence:verify checks freshness against HEAD and working tree, warning by default and failing under --strict (#27)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-27-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        writeFileSync(join(tempDir, "index.js"), "export const v = 1;\n", "utf8");
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: initial commit"', { cwd: tempDir });
+
+        generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "test_suite",
+                name: "Automated Test Suite",
+                required: true,
+                status: GateStatus.PASSED,
+                passed: true,
+                blocking: false,
+                message: "All tests passed",
+              },
+            ],
+            policy: DEFAULT_POLICY,
+            stacks: [{ name: "Node.js", type: "node", hasInstalledDeps: true }],
+            startTime: Date.now() - 10,
+          },
+          tempDir,
+        );
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Fresh verdict on clean working tree -> Freshness: [PASS]
+        const freshRes = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(freshRes.status, 0);
+        assert.match(freshRes.stdout, /Freshness:\s+\[PASS\] Matches HEAD/);
+
+        // 2. Dirty working tree outside .governance/evidence/ -> warns by default, fails under --strict
+        writeFileSync(join(tempDir, "index.js"), "export const v = 2;\n", "utf8");
+        const dirtyDefault = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(dirtyDefault.status, 0);
+        assert.match(dirtyDefault.stdout, /Freshness:\s+\[WARN\] Working tree has 1 uncommitted change/);
+
+        const dirtyStrict = spawnSync(process.execPath, [cliBin, "evidence:verify", "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(dirtyStrict.status, 1);
+        assert.match(dirtyStrict.stdout, /Freshness:\s+\[FAIL\] Working tree has 1 uncommitted change/);
+
+        // 3. New commit advances HEAD -> default warns with both SHAs, --strict fails with exit 1
+        execSync("git add index.js", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "feat: advance head"', { cwd: tempDir });
+
+        const staleDefault = spawnSync(process.execPath, [cliBin, "evidence:verify"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(staleDefault.status, 0);
+        assert.match(
+          staleDefault.stdout,
+          /Freshness:\s+\[WARN\] Verdict is for [0-9a-f]{7}, HEAD is [0-9a-f]{7}/,
+        );
+
+        const staleStrict = spawnSync(process.execPath, [cliBin, "evidence:verify", "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(staleStrict.status, 1);
+        assert.match(
+          staleStrict.stdout,
+          /Freshness:\s+\[FAIL\] Verdict is for [0-9a-f]{7}, HEAD is [0-9a-f]{7}/,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
