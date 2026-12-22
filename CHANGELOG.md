@@ -5,6 +5,15 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.28](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.28) - 2026-12-22
+
+### Fixed
+
+- Built `governance rules` dynamically from `.governance/agent-contract.json` (`protectedPaths`, `forbiddenActions`, `enforceGateway`) and added explicit `governance exec` gateway instructions across `CLAUDE.md`, `.cursorrules`, and `.github/copilot-instructions.md` (#35).
+- Added `CLAUDE.md`, `.cursorrules`, and `.github/copilot-instructions.md` to `DEFAULT_AGENT_CONTRACT.protectedPaths` and added a blocking `agent_rules_integrity` check in `governance check` to detect tampering or drift in managed rule blocks (#36).
+- Updated `scripts/context-size.mjs` (`governance context`) to scan `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, and `AGENTS.md` in the target project workspace and report accurate non-zero root token totals (#37).
+- Added `--message-file=<path>` validation to `scripts/audit-git.mjs` and installed a fail-closed `.git/hooks/commit-msg` hook in both `governance install:hooks` and `governance agent:install-hook` so non-conventional commit messages are rejected before commit creation (#38).
+
 ## [v1.02.27](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.27) - 2026-12-22
 
 ### Fixed
