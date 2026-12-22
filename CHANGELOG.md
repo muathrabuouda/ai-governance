@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.29](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.29) - 2026-12-23
+
+### Fixed
+
+- Recorded authorized SHA-256 + HEAD bound entries in `agent-execution.log` (`actor=governance:<command>`) for governance scaffolding commands (`rules`, `new:adr`, `new:threat`, `new:story`) so humans can commit their output cleanly with agent hooks installed (#39).
+- Permitted creating brand-new ADRs (`status: A` / `??`) under `docs/foundation/adr/` while keeping edits and deletions of existing ADRs strictly blocked by `protectedPaths` and `modifyExistingAdrs` (#39).
+- Added `governance approve:change <path> --actor=<name> [--reason=<text>]` for SHA-256 + HEAD bound human sign-off on protected files, blocked autonomous agents from invoking `approve:change` via `governance exec`, and documented the sign-off workflow in managed agent rules and `README.md` (#39).
+
 ## [v1.02.28](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.28) - 2026-12-22
 
 ### Fixed
