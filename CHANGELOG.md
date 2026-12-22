@@ -5,6 +5,15 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.23](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.23) - 2026-12-22
+
+### Fixed
+
+- Treated invalid or unauthorized detached GPG signatures (`verdict.json.asc`) as tampering in `verifyVerdictIntegrity()` so `governance verdict` displays `[INTEGRITY FAILURE]`, `TAMPERED / INVALID`, and exits `1` while keeping unsigned verdicts unchanged (#25).
+- Verified `gitAttestation` (`commitSha`, `treeHash`, `author`) consistency against hashed `attestation` in `verifyVerdictIntegrity()` and derived `report.md` provenance directly from hashed `attestation` (#26).
+- Added `checkVerdictFreshness()` and a `Freshness:` check in `governance evidence:verify` comparing the verdict's commit/tree against current Git `HEAD` and working tree (warning by default, failing with exit `1` under `--strict`) (#27).
+- Renamed `Signature:` to `Digest:` and `Signer:` to `Committer:` (showing `Signer:` only when a valid GPG signature is verified), and separated non-blocking dependency warnings into `warnings: []` so `findings.length` matches the reported violation count (#28).
+
 ## [v1.02.22](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.22) - 2026-12-22
 
 ### Fixed
