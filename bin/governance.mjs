@@ -113,7 +113,10 @@ const COMMANDS = {
   },
   status: {
     description: "Show project governance status (ADRs, Stories, Rules, Verification)",
-    action: () => getStatus(),
+    action: () => {
+      assertAllowedFlags("status", args);
+      getStatus();
+    },
   },
   "new:adr": {
     description: "Record a new Architecture Decision Record: governance new:adr <title>",
@@ -131,7 +134,10 @@ const COMMANDS = {
   },
   "list:adr": {
     description: "List all Architecture Decision Records and their statuses",
-    action: () => listAdrs(),
+    action: () => {
+      assertAllowedFlags("list:adr", args);
+      listAdrs();
+    },
   },
   "new:story": {
     description: "Scaffold a new story with acceptance criteria: governance new:story <number> <title>",
@@ -163,7 +169,10 @@ const COMMANDS = {
   },
   rules: {
     description: "Generate agent instructions (.cursorrules, CLAUDE.md, Copilot)",
-    action: () => generateAgentRules(),
+    action: () => {
+      assertAllowedFlags("rules", args);
+      generateAgentRules();
+    },
   },
   "approve:spec": {
     description:
@@ -245,11 +254,15 @@ const COMMANDS = {
   },
   "install:hooks": {
     description: "Install Git pre-commit enforcement hooks in current repository",
-    action: () => installGitHooks(),
+    action: () => {
+      assertAllowedFlags("install:hooks", args);
+      installGitHooks();
+    },
   },
   "install:ci": {
     description: "Generate GitHub Actions CI/CD verification gate: governance install:ci [--force]",
     action: () => {
+      assertAllowedFlags("install:ci", args, { exact: ["--force", "-f"] });
       const isForce = args.includes("--force") || args.includes("-f");
       installCiWorkflow(process.cwd(), isForce);
     },
@@ -258,15 +271,25 @@ const COMMANDS = {
   // Verification & Engineering Gates
   check: {
     description:
-      "Run complete policy-driven verification pipeline across all detected project stacks: governance check [--profile=strict|standard|lenient]",
+      "Run complete policy-driven verification pipeline across all detected project stacks: governance check [--profile=strict|standard|lenient] [--strict]",
     action: () => {
+      assertAllowedFlags("check", args, { exact: ["--strict"], prefixes: ["--profile="] });
+      const hasStrictFlag = args.includes("--strict");
+      const profileArg = args.find((a) => a.startsWith("--profile="));
+      const explicitProfile = profileArg ? profileArg.replace("--profile=", "").trim() : undefined;
+      if (hasStrictFlag && explicitProfile && explicitProfile !== "strict") {
+        console.error(
+          `[ERROR] Conflicting options: --strict cannot be combined with --profile=${explicitProfile}`,
+        );
+        process.exit(1);
+      }
+      const profileOverride = hasStrictFlag ? "strict" : explicitProfile;
+
       console.log(`\n================================================================`);
       console.log(`   GOVERNANCE VERIFICATION PIPELINE`);
       console.log(`   Target Workspace: ${process.cwd()}`);
       console.log(`================================================================`);
 
-      const profileArg = args.find((a) => a.startsWith("--profile="));
-      const profileOverride = profileArg ? profileArg.replace("--profile=", "").trim() : undefined;
       let policy;
       try {
         policy = loadPolicy(process.cwd(), profileOverride);
@@ -785,6 +808,7 @@ const COMMANDS = {
   verdict: {
     description: "Display latest governance verdict and cryptographic evidence summary",
     action: () => {
+      assertAllowedFlags("verdict", args);
       const v = loadLatestVerdict(process.cwd());
       console.log(formatVerdictTerminal(v));
       if (v?.integrity?.tampered) {
@@ -796,6 +820,7 @@ const COMMANDS = {
     description:
       "Register an authorized GPG key fingerprint for evidence/spec verification: governance approvers:add --key=<FPR>",
     action: () => {
+      assertAllowedFlags("approvers:add", args, { prefixes: ["--key="] });
       const keyArg =
         args
           .find((a) => a.startsWith("--key="))
@@ -828,6 +853,7 @@ const COMMANDS = {
     description:
       "Cryptographically sign verdict.json with GPG private key: governance evidence:sign [--key=<keyId>]",
     action: () => {
+      assertAllowedFlags("evidence:sign", args, { prefixes: ["--key="] });
       const keyArg = args
         .find((a) => a.startsWith("--key="))
         ?.replace("--key=", "")
@@ -852,6 +878,7 @@ const COMMANDS = {
     description:
       "Verify SHA-256 content digest, semantic consistency, and detached GPG signature of verdict.json: governance evidence:verify [--strict]",
     action: () => {
+      assertAllowedFlags("evidence:verify", args, { exact: ["--strict", "--require-signature"] });
       const requireSignature = args.includes("--strict") || args.includes("--require-signature");
       const res = verifyVerdictIntegrity(process.cwd());
 
@@ -919,6 +946,7 @@ const COMMANDS = {
   trace: {
     description: "Display requirement-to-code and test traceability matrix: governance trace [story-number]",
     action: () => {
+      assertAllowedFlags("trace", args);
       const storyFilter = args[0];
       const matrix = buildTraceabilityMatrix(process.cwd());
       console.log(formatTraceabilityTerminal(matrix, storyFilter));
@@ -927,6 +955,7 @@ const COMMANDS = {
   "agent:audit": {
     description: "Audit working tree changes against Agent Governance Contract rules and protected paths",
     action: () => {
+      assertAllowedFlags("agent:audit", args);
       const res = auditAgentChanges(process.cwd());
       console.log(formatAgentAuditTerminal(res));
       if (!res.passed) {
@@ -969,6 +998,7 @@ const COMMANDS = {
   "agent:install-hook": {
     description: "Install Git pre-commit hook to enforce agent permissions before commit",
     action: () => {
+      assertAllowedFlags("agent:install-hook", args);
       const ok = installAgentPreCommitHook(process.cwd());
       if (!ok) {
         process.exit(1);
@@ -980,6 +1010,7 @@ const COMMANDS = {
     description:
       "Execute command or action through the Active Execution Gateway: governance exec [--action=<type> --target=<path>] [-- <command>]",
     action: () => {
+      assertAllowedFlags("exec", args, { prefixes: ["--action=", "--target="] });
       const sepIndex = process.argv.indexOf("--");
       const rawCmdArgs = sepIndex !== -1 ? process.argv.slice(sepIndex + 1) : [];
 
@@ -1049,6 +1080,7 @@ const COMMANDS = {
   "agent:init": {
     description: "Initialize or reset Agent Governance Contract: governance agent:init [--force]",
     action: () => {
+      assertAllowedFlags("agent:init", args, { exact: ["--force", "-f"] });
       const isForce = args.includes("--force") || args.includes("-f");
       initAgentContract(process.cwd(), isForce);
     },
@@ -1057,6 +1089,7 @@ const COMMANDS = {
     description:
       "Alias for agent:init — initialize Agent Governance Contract: governance init:contract [--force]",
     action: () => {
+      assertAllowedFlags("init:contract", args, { exact: ["--force", "-f"] });
       const isForce = args.includes("--force") || args.includes("-f");
       initAgentContract(process.cwd(), isForce);
     },

@@ -4264,5 +4264,56 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance check supports --strict alias and rejects unknown flags fail-closed (#34)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-34-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Unknown flag --bogus on check MUST exit 1 immediately with clear error
+        const bogusCheck = spawnSync(process.execPath, [cliBin, "check", "--bogus"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(bogusCheck.status, 1);
+        assert.match(bogusCheck.stderr, /\[ERROR\] Unknown option "--bogus" for check/);
+
+        // 2. Unknown flag on other commands (e.g. status --bogus) MUST also exit 1
+        const bogusStatus = spawnSync(process.execPath, [cliBin, "status", "--bogus"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(bogusStatus.status, 1);
+        assert.match(bogusStatus.stderr, /\[ERROR\] Unknown option "--bogus" for status/);
+
+        // 3. Conflicting --strict and --profile=standard MUST exit 1
+        const conflictCheck = spawnSync(
+          process.execPath,
+          [cliBin, "check", "--strict", "--profile=standard"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(conflictCheck.status, 1);
+        assert.match(conflictCheck.stderr, /Conflicting options/i);
+
+        // 4. check --strict activates the strict profile (NOT standard) and fails on unfilled ADR
+        const adrDir = join(tempDir, "docs", "foundation", "adr");
+        mkdirSync(adrDir, { recursive: true });
+        writeFileSync(
+          join(adrDir, "0001-unfilled.md"),
+          "# ADR-0001: Unfilled\n\nStatus: {{STATUS}}\n",
+          "utf8",
+        );
+
+        const strictRun = spawnSync(process.execPath, [cliBin, "check", "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(strictRun.status, 1);
+        assert.match(strictRun.stdout, /Active Policy Profile:\s+strict\b/);
+        assert.match(strictRun.stderr, /\[FAIL\] Unfilled ADR:/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
