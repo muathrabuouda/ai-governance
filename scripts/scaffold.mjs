@@ -692,8 +692,62 @@ export function verifyAgentRulesIntegrity(projectRoot = process.cwd()) {
 }
 
 /**
- * Installs Git pre-commit enforcement hook in target repository.
- * Preserves any existing pre-commit hook by appending to it safely and enforces real exit code.
+ * Installs Git commit-msg hook to validate Conventional Commits before a commit is created.
+ * Preserves any existing commit-msg hook by appending safely and fails closed if CLI is missing.
+ *
+ * @param {string} [projectRoot]
+ * @returns {boolean}
+ */
+export function installCommitMsgHook(projectRoot = process.cwd()) {
+  const gitDir = resolve(projectRoot, ".git");
+  if (!existsSync(gitDir)) {
+    console.error(`\n[ERROR] No .git directory found at "${projectRoot}". Run "git init" first.`);
+    return false;
+  }
+
+  const hooksDir = resolve(gitDir, "hooks");
+  if (!existsSync(hooksDir)) mkdirSync(hooksDir, { recursive: true });
+
+  const hookMarker = "# --- GOVERNANCE COMMIT-MSG VERIFICATION ---";
+  const commitMsgSnippet = `
+${hookMarker}
+if command -v governance >/dev/null 2>&1; then
+  governance audit:git --message-file="$1" || exit 1
+elif [ -f "./bin/governance.mjs" ]; then
+  node ./bin/governance.mjs audit:git --message-file="$1" || exit 1
+elif command -v npx >/dev/null 2>&1; then
+  npx --yes github:muathrabuouda/ai-governance audit:git --message-file="$1" || exit 1
+else
+  echo "[FAIL] Governance CLI not found. Commit message validation aborted (Fail-Closed)." >&2
+  exit 1
+fi
+# --- END GOVERNANCE COMMIT-MSG VERIFICATION ---
+`;
+
+  const commitMsgPath = resolve(hooksDir, "commit-msg");
+  if (existsSync(commitMsgPath)) {
+    const existingContent = readFileSync(commitMsgPath, "utf8");
+    if (!existingContent.includes(hookMarker)) {
+      writeFileSync(commitMsgPath, existingContent.trimEnd() + "\n" + commitMsgSnippet, "utf8");
+      console.log(`[PASS] Governance commit-msg hook appended to existing .git/hooks/commit-msg`);
+    }
+  } else {
+    writeFileSync(commitMsgPath, `#!/usr/bin/env sh\n` + commitMsgSnippet, "utf8");
+    console.log(`[PASS] New Governance Git commit-msg hook installed at .git/hooks/commit-msg`);
+  }
+
+  try {
+    chmodSync(commitMsgPath, 0o755);
+  } catch {
+    // Windows permissions
+  }
+
+  return true;
+}
+
+/**
+ * Installs Git pre-commit and commit-msg enforcement hooks in target repository.
+ * Preserves any existing hooks by appending safely and enforces real exit codes.
  * @param {string} [projectRoot]
  */
 export function installGitHooks(projectRoot = process.cwd()) {
@@ -724,11 +778,11 @@ fi
     const existingContent = readFileSync(preCommitPath, "utf8");
     if (existingContent.includes(hookMarker)) {
       console.log(`\n[INFO] Governance hook is already installed in .git/hooks/pre-commit.`);
-      return true;
+    } else {
+      // Append to existing hook without overwriting user's tools (e.g. Pint, Husky, Pest)
+      writeFileSync(preCommitPath, existingContent.trimEnd() + "\n" + governanceSnippet, "utf8");
+      console.log(`\n[PASS] Governance verification hook appended to existing .git/hooks/pre-commit`);
     }
-    // Append to existing hook without overwriting user's tools (e.g. Pint, Husky, Pest)
-    writeFileSync(preCommitPath, existingContent.trimEnd() + "\n" + governanceSnippet, "utf8");
-    console.log(`\n[PASS] Governance verification hook appended to existing .git/hooks/pre-commit`);
   } else {
     // Create new executable hook
     const newHook = `#!/usr/bin/env sh\n` + governanceSnippet;
@@ -742,6 +796,7 @@ fi
     // Windows permissions
   }
 
+  installCommitMsgHook(projectRoot);
   return true;
 }
 

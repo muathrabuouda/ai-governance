@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getGovernanceStateDir } from "./state-guardian.mjs";
-import { getGovernanceDocsRelDir } from "./scaffold.mjs";
+import { getGovernanceDocsRelDir, installCommitMsgHook } from "./scaffold.mjs";
 
 /**
  * Default agent governance contract defining immutable boundaries.
@@ -860,6 +860,7 @@ fi
     // Non-fatal on Windows filesystems
   }
 
+  installCommitMsgHook(projectRoot);
   return true;
 }
 

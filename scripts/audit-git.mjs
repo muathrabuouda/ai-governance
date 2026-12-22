@@ -7,6 +7,7 @@
  */
 
 import { execSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GateStatus } from "./policy-engine.mjs";
@@ -202,7 +203,38 @@ export function runGitAudit(targetDir = process.cwd(), fallbackLimit = 10) {
 
 // CLI Execution entry
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const targetDir = process.argv[2] ? resolve(process.argv[2]) : process.cwd();
+  const cliArgs = process.argv.slice(2);
+  const msgFileArg = cliArgs.find((a) => a.startsWith("--message-file="));
+  const positional = cliArgs.filter((a) => !a.startsWith("-"));
+  const targetDir = positional[0] ? resolve(positional[0]) : process.cwd();
+
+  if (msgFileArg) {
+    const rawMsgPath = msgFileArg.slice("--message-file=".length).trim();
+    const resolvedMsgPath = resolve(targetDir, rawMsgPath);
+    if (!existsSync(resolvedMsgPath)) {
+      console.error(`[FAIL] Commit message file not found: ${resolvedMsgPath}`);
+      process.exit(1);
+    }
+    const rawMessage = readFileSync(resolvedMsgPath, "utf8");
+    const cleanedMessage = rawMessage
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n")
+      .trim();
+
+    const check = validateCommitMessage(cleanedMessage);
+    const subject = cleanedMessage.split(/\r?\n/)[0] || "(empty)";
+    if (!check.valid) {
+      console.error(`[FAIL] Commit message rejected: "${subject}"`);
+      for (const err of check.errors) {
+        console.error(`       -> ${err}`);
+      }
+      process.exit(1);
+    }
+    console.log(`[PASS] Commit message valid: ${subject}`);
+    process.exit(0);
+  }
+
   const result = runGitAudit(targetDir);
   process.exit(result.status === GateStatus.FAILED ? 1 : 0);
 }

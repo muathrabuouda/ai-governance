@@ -4442,5 +4442,76 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("install:hooks and agent:install-hook install commit-msg hook that rejects bad messages and allows good commits after (#38)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-38-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Installing agent hook also installs .git/hooks/commit-msg
+        assert.equal(installAgentPreCommitHook(tempDir), true);
+        const commitMsgHookPath = join(tempDir, ".git", "hooks", "commit-msg");
+        assert.equal(existsSync(commitMsgHookPath), true, "commit-msg hook must be installed");
+        assert.match(readFileSync(commitMsgHookPath, "utf8"), /audit:git --message-file=/);
+
+        // 2. Direct audit:git --message-file rejects non-conventional message and accepts valid message
+        const badMsgFile = join(tempDir, "BAD_MSG");
+        const goodMsgFile = join(tempDir, "GOOD_MSG");
+        writeFileSync(badMsgFile, "stuff\n# git comment line\n", "utf8");
+        writeFileSync(goodMsgFile, "feat(story-1): add copy\n# git comment line\n", "utf8");
+
+        const badCheck = spawnSync(process.execPath, [cliBin, "audit:git", `--message-file=${badMsgFile}`], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(badCheck.status, 1, "Non-conventional message must be rejected");
+        assert.match(badCheck.stderr, /Commit message rejected: "stuff"/);
+
+        const goodCheck = spawnSync(
+          process.execPath,
+          [cliBin, "audit:git", `--message-file=${goodMsgFile}`],
+          {
+            cwd: tempDir,
+            encoding: "utf8",
+          },
+        );
+        assert.equal(goodCheck.status, 0, `Valid message failed: ${goodCheck.stderr}`);
+        assert.match(goodCheck.stdout, /Commit message valid: feat\(story-1\): add copy/);
+
+        // 3. Real git commit with commit-msg hook wired to local CLI: bad message refused, good message accepted right after
+        writeFileSync(
+          commitMsgHookPath,
+          `#!/usr/bin/env sh\nnode "${cliBin.replace(/\\/g, "/")}" audit:git --message-file="$1" || exit 1\n`,
+          "utf8",
+        );
+        // Disable pre-commit in this isolated commit-msg test so we test commit-msg specifically
+        rmSync(join(tempDir, ".git", "hooks", "pre-commit"), { force: true });
+
+        writeFileSync(join(tempDir, "file.js"), "export const x = 1;\n", "utf8");
+        execSync("git add file.js", { cwd: tempDir });
+
+        const badCommit = spawnSync("git", ["commit", "--no-gpg-sign", "-m", "stuff"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.notEqual(badCommit.status, 0, "git commit with 'stuff' must be rejected by commit-msg hook");
+
+        const goodCommit = spawnSync("git", ["commit", "--no-gpg-sign", "-m", "feat(story-1): add copy"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(
+          goodCommit.status,
+          0,
+          `Valid commit after refused one must succeed, got: ${goodCommit.stderr}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
