@@ -4413,5 +4413,34 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance context measures CLAUDE.md, .cursorrules, and copilot-instructions.md with non-zero tokens (#37)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-37-"));
+      try {
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "rules"], { cwd: tempDir, encoding: "utf8" }).status,
+          0,
+        );
+
+        const ctxRes = spawnSync(process.execPath, [cliBin, "context"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(ctxRes.status, 0, `governance context failed: ${ctxRes.stderr}`);
+        assert.match(ctxRes.stdout, /CLAUDE\.md\s+\d+\s+lines\s+\d+\s+words\s+~\d+\s+tokens/);
+        assert.match(ctxRes.stdout, /\.cursorrules\s+\d+\s+lines\s+\d+\s+words\s+~\d+\s+tokens/);
+        assert.match(
+          ctxRes.stdout,
+          /\.github\/copilot-instructions\.md\s+\d+\s+lines\s+\d+\s+words\s+~\d+\s+tokens/,
+        );
+
+        const totalMatch = ctxRes.stdout.match(/always loaded \(root files\):\s+~(\d+)\s+tokens/);
+        assert.ok(totalMatch, `Expected total token summary, got:\n${ctxRes.stdout}`);
+        assert.ok(Number(totalMatch[1]) > 0, `Expected non-zero root tokens, got ${totalMatch[1]}`);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

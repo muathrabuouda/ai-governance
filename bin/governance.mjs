@@ -1231,7 +1231,10 @@ const COMMANDS = {
   },
   context: {
     description: "Inspect context window size and token footprint across rulebooks",
-    action: () => runScript("scripts/context-size.mjs"),
+    action: () => {
+      assertAllowedFlags("context", args);
+      runScript("scripts/context-size.mjs", [process.cwd()]);
+    },
   },
   map: {
     description: "Generate structured repository architectural map",
