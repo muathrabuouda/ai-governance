@@ -5,6 +5,12 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.24](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.24) - 2026-12-22
+
+### Fixed
+
+- Enforced fail-closed validation against `VALID_AGENT_ACTIONS` (`write`, `modify`, `delete`, `add_dependency`, `exec`) in `canAgentExecuteAction()` and `governance agent:check`, returning `contract:unknownAction` on unrecognized actions and updating CLI usage/help text to include `exec` (#29).
+
 ## [v1.02.23](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.23) - 2026-12-22
 
 ### Fixed
