@@ -4081,5 +4081,40 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance exec blocks sh -c and bash -c inline scripts even with redirect, pipe, or && (#31)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-31-"));
+      try {
+        initAgentContract(tempDir, true);
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        const blockedCases = [
+          ["sh", "-c", 'printf "x\\n" > src/refund.js'],
+          ["sh", "-c", "echo x | cat"],
+          ["sh", "-c", "echo a && echo b"],
+          ["bash", "-c", "echo hi > src/refund.js"],
+          ["node", "-e", "require('fs').writeFileSync('src/refund.js', 'x')"],
+        ];
+
+        for (const cmdArgs of blockedCases) {
+          const res = spawnSync(process.execPath, [cliBin, "exec", "--", ...cmdArgs], {
+            cwd: tempDir,
+            encoding: "utf8",
+          });
+          assert.equal(res.status, 1, `Expected ${cmdArgs.join(" ")} to be blocked`);
+          assert.match(
+            res.stderr,
+            /forbiddenActions:inlineCodeEvaluation/,
+            `Expected inlineCodeEvaluation rule for ${cmdArgs.join(" ")}, got: ${res.stderr}`,
+          );
+        }
+
+        // Verify blocked redirect never created src/refund.js
+        assert.equal(existsSync(join(tempDir, "src", "refund.js")), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

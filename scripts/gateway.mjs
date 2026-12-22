@@ -468,6 +468,12 @@ export function interceptShellCommand(commandString, options = {}) {
   for (const target of intentMeta.targets) {
     checksToRun.push({ action: intentMeta.intent, target });
   }
+  // Always enforce shell-level safety invariants (inline evaluation -c/-e/--eval,
+  // destructive git, privilege escalation, remote pipelines) even when the command
+  // also contains a redirect, pipe, or file operation classified as write/modify/delete.
+  if (intentMeta.intent !== "exec") {
+    checksToRun.push({ action: "exec", target: commandString });
+  }
 
   for (const { action, target } of checksToRun) {
     const check = canAgentExecuteAction(action, target, {

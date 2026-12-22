@@ -720,7 +720,11 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
     }
 
     // 5c. Inline script execution bypassing static code analysis and hooks
-    if (/(?:node|python|perl|ruby|bash|sh|zsh|powershell|pwsh)\s+(?:-e|--eval|-c)\b/i.test(cmd)) {
+    if (
+      /(?:^|[\s;&|])(?:node|python3?|perl|ruby|bash|sh|zsh|powershell|pwsh)\s+(?:-[a-zA-Z]*[ec]|--eval)\b/i.test(
+        cmd,
+      )
+    ) {
       return {
         allowed: false,
         reason:
@@ -768,6 +772,8 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
         "eslint",
         "test",
         "echo",
+        "printf",
+        "touch",
         "cat",
         "dir",
         "ls",
