@@ -111,6 +111,7 @@ export function generateVerdict({ gateResults, policy, stacks, startTime }, proj
       blocking: g.blocking,
       message: g.message || "",
       findings: Array.isArray(g.findings) ? g.findings : [],
+      warnings: Array.isArray(g.warnings) ? g.warnings : [],
     })),
   };
 
@@ -263,14 +264,25 @@ export function generateReportMarkdown(verdict) {
     })
     .join("\n");
 
-  const gatesWithFindings = verdict.gates.filter((g) => Array.isArray(g.findings) && g.findings.length > 0);
+  const gatesWithDetails = verdict.gates.filter(
+    (g) =>
+      (Array.isArray(g.findings) && g.findings.length > 0) ||
+      (Array.isArray(g.warnings) && g.warnings.length > 0),
+  );
   const findingsSection =
-    gatesWithFindings.length > 0
-      ? `\n### Detailed Gate Findings\n\n${gatesWithFindings
-          .map(
-            (g) =>
-              `#### ${g.name}\n\n${g.findings.map((f) => `- ${String(f).replace(/\r?\n+/g, " ")}`).join("\n")}`,
-          )
+    gatesWithDetails.length > 0
+      ? `\n### Detailed Gate Findings\n\n${gatesWithDetails
+          .map((g) => {
+            const items = [
+              ...(Array.isArray(g.findings) ? g.findings : []).map(
+                (f) => `- ${String(f).replace(/\r?\n+/g, " ")}`,
+              ),
+              ...(Array.isArray(g.warnings) ? g.warnings : []).map(
+                (w) => `- [WARN] ${String(w).replace(/\r?\n+/g, " ")}`,
+              ),
+            ];
+            return `#### ${g.name}\n\n${items.join("\n")}`;
+          })
           .join("\n\n")}\n`
       : "";
 
@@ -689,9 +701,12 @@ export function formatVerdictTerminal(verdict) {
     `Summary:     ${verdict.summary}`,
     `Timestamp:   ${verdict.timestamp}`,
     `Profile:     ${verdict.policy?.profile || "standard"}`,
-    `Signer:      ${verdict.attestation?.userName || "Unknown"} <${verdict.attestation?.userEmail || "unknown"}>`,
+    `Committer:   ${verdict.attestation?.userName || "Unknown"} <${verdict.attestation?.userEmail || "unknown"}>`,
+    ...(verdict.liveAttestation?.verified && verdict.liveAttestation?.signerKey
+      ? [`Signer:      ${verdict.liveAttestation.signerKey}`]
+      : []),
     `Commit:      ${verdict.attestation?.commitSha ? verdict.attestation.commitSha.slice(0, 10) : "N/A"}`,
-    `Signature:   ${verdict.signature}`,
+    `Digest:      ${verdict.contentDigest?.value || verdict.signature}`,
     `Integrity:   ${isTampered ? "FAILED (Tampering detected)" : "VERIFIED (SHA-256 digest intact)"}`,
     `Attestation: ${verdict.liveAttestation?.description || verdict.evidenceAttestation?.scheme || "N/A"}`,
     `Evidence:    .governance/evidence/verdict.json`,

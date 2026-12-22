@@ -445,7 +445,6 @@ const COMMANDS = {
       const depsWarnings = depsStderrLines
         .filter((l) => /^warning:/i.test(l))
         .map((l) => l.replace(/^warning:\s*/i, ""));
-      const depsFindings = [...depsFailures, ...depsWarnings];
 
       let g4Input;
       if (depsResult.status !== 0) {
@@ -482,7 +481,8 @@ const COMMANDS = {
         name: policy.gates.dependencies.name,
         required: policy.gates.dependencies.required,
         ...g4,
-        findings: depsFindings,
+        findings: depsFailures,
+        warnings: depsWarnings,
       });
       if (!g4.passed && g4.blocking) failed = true;
 
@@ -750,7 +750,9 @@ const COMMANDS = {
       console.log(`   Evidence Ledger:   .governance/evidence/verdict.json`);
       console.log(`   Executive Report:  .governance/evidence/report.md`);
       console.log(`   Traceability Map:  .governance/evidence/traceability.json`);
-      console.log(`   Signature:         ${verdict.signature.slice(0, 16)}...`);
+      console.log(
+        `   Digest:            ${(verdict.contentDigest?.value || verdict.signature).slice(0, 16)}...`,
+      );
       console.log(`================================================================`);
 
       if (failed) {

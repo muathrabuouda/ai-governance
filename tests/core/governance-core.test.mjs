@@ -3920,5 +3920,75 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("evidence output uses Digest/Committer labels and dependency findings count matches warnings separation (#28)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-28-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Committer"', { cwd: tempDir });
+        execSync('git config user.email "committer@example.com"', { cwd: tempDir });
+
+        const standardsDir = join(tempDir, "docs", "standards");
+        mkdirSync(standardsDir, { recursive: true });
+        writeFileSync(
+          join(standardsDir, "dependencies.md"),
+          "# Approved Dependencies\n| Package | Version | License |\n| :--- | :--- | :--- |\n",
+          "utf8",
+        );
+        // 2 dependency violations (unpinned + unapproved dayjs) AND 1 missing package-lock.json warning
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({ name: "tmp-28", version: "1.0.0", dependencies: { dayjs: "^1.11.13" } }),
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        const checkRes = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.match(checkRes.stdout, /Digest:\s+[0-9a-f]{16}\.\.\./);
+        assert.equal(checkRes.stdout.includes("Signature:"), false);
+
+        const verdictRes = spawnSync(process.execPath, [cliBin, "verdict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.match(verdictRes.stdout, /Committer:\s+Test Committer <committer@example\.com>/);
+        assert.match(verdictRes.stdout, /Digest:\s+[0-9a-f]{64}/);
+        assert.equal(verdictRes.stdout.includes("Signature:"), false);
+        assert.equal(verdictRes.stdout.includes("Signer:"), false);
+
+        // Verified signed verdict DOES display Signer: with key
+        const signedObj = loadLatestVerdict(tempDir);
+        signedObj.liveAttestation = {
+          signed: true,
+          verified: true,
+          signerKey: "173E65E275BE3CD344241ECC0F2E74E6E851065E",
+          description: "Verified",
+        };
+        const signedText = formatVerdictTerminal(signedObj);
+        assert.match(signedText, /Committer:\s+Test Committer/);
+        assert.match(signedText, /Signer:\s+173E65E275BE3CD344241ECC0F2E74E6E851065E/);
+
+        // Dependency gate violation count MUST equal findings.length, with lockfile warning separated in warnings
+        const verdictJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "evidence", "verdict.json"), "utf8"),
+        );
+        const depsGate = verdictJson.gates.find((g) => g.key === "dependencies");
+        assert.match(depsGate.message, /^2 dependency verification violation\(s\) detected$/);
+        assert.equal(depsGate.findings.length, 2);
+        assert.equal(depsGate.warnings.length, 1);
+        assert.match(depsGate.warnings[0], /no package-lock\.json/i);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
