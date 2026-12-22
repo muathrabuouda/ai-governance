@@ -114,6 +114,7 @@ export function generateVerdict({ gateResults, policy, stacks, startTime }, proj
       passed: g.passed,
       blocking: g.blocking,
       message: g.message || "",
+      findings: Array.isArray(g.findings) ? g.findings : [],
     })),
   };
 
@@ -259,9 +260,23 @@ export function generateReportMarkdown(verdict) {
     .map((g) => {
       const statusBadge = getGateBadge(g);
       const requiredStr = g.required ? "Required" : "Optional";
-      return `| ${statusBadge} ${g.name} | ${requiredStr} | ${g.status} | ${g.message.replace(/\|/g, "\\|")} |`;
+      const safeMessage = String(g.message || "")
+        .replace(/\r?\n+/g, "; ")
+        .replace(/\|/g, "\\|");
+      return `| ${statusBadge} ${g.name} | ${requiredStr} | ${g.status} | ${safeMessage} |`;
     })
     .join("\n");
+
+  const gatesWithFindings = verdict.gates.filter((g) => Array.isArray(g.findings) && g.findings.length > 0);
+  const findingsSection =
+    gatesWithFindings.length > 0
+      ? `\n### Detailed Gate Findings\n\n${gatesWithFindings
+          .map(
+            (g) =>
+              `#### ${g.name}\n\n${g.findings.map((f) => `- ${String(f).replace(/\r?\n+/g, " ")}`).join("\n")}`,
+          )
+          .join("\n\n")}\n`
+      : "";
 
   const stackList = verdict.stacks.map((s) => `- **${s.name}** (${s.type})`).join("\n");
 
@@ -319,7 +334,7 @@ ${stackList}
 | Gate | Requirement | Status | Diagnostics & Proof |
 | :--- | :--- | :--- | :--- |
 ${gateRows}
-
+${findingsSection}
 ---
 
 _Generated automatically by AI Governance Platform — "No code without proof"_

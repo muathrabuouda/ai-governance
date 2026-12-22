@@ -3580,5 +3580,95 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("verdict.json and report.md retain structured findings for secrets, dependencies, and git_audit (#23)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-23-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        const configDir = join(tempDir, "config");
+        const standardsDir = join(tempDir, "docs", "standards");
+        mkdirSync(configDir, { recursive: true });
+        mkdirSync(standardsDir, { recursive: true });
+
+        // 1. Secret finding on line 3 (dynamically constructed, must NEVER store secret value in ledger)
+        const syntheticAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+        writeFileSync(
+          join(configDir, "storage.js"),
+          `// storage config\nexport const bucket = "app";\nexport const key = "${syntheticAws}";\n`,
+          "utf8",
+        );
+
+        // 2. Unpinned & unapproved dependency
+        writeFileSync(
+          join(standardsDir, "dependencies.md"),
+          "# Approved Dependencies\n| Package | Version | License |\n| :--- | :--- | :--- |\n",
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify({ name: "tmp-23", version: "1.0.0", dependencies: { dayjs: "^1.11.13" } }),
+          "utf8",
+        );
+
+        // 3. Non-conventional commit message
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "added stuff"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+        const checkRes = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(checkRes.status, 1);
+
+        const verdictJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "evidence", "verdict.json"), "utf8"),
+        );
+        const reportMd = readFileSync(join(tempDir, ".governance", "evidence", "report.md"), "utf8");
+
+        const secretsGate = verdictJson.gates.find((g) => g.key === "secrets");
+        const depsGate = verdictJson.gates.find((g) => g.key === "dependencies");
+        const gitGate = verdictJson.gates.find((g) => g.key === "git_audit");
+
+        assert.ok(
+          secretsGate.findings.some((f) => f.includes("config/storage.js:3") && f.includes("AWS")),
+          `Expected secret finding in verdict.json, got: ${JSON.stringify(secretsGate.findings)}`,
+        );
+        assert.equal(
+          JSON.stringify(verdictJson).includes(syntheticAws),
+          false,
+          "Secret value itself must NEVER be stored in verdict.json",
+        );
+
+        assert.ok(
+          depsGate.findings.some((f) => f.includes("dayjs") && f.includes("not pinned")),
+          `Expected unpinned dayjs finding, got: ${JSON.stringify(depsGate.findings)}`,
+        );
+        assert.ok(
+          depsGate.findings.some((f) => f.includes("dayjs") && f.includes("docs/standards/dependencies.md")),
+          `Expected unapproved dayjs finding, got: ${JSON.stringify(depsGate.findings)}`,
+        );
+
+        assert.ok(
+          gitGate.findings.some((f) => f.includes("added stuff")),
+          `Expected git commit finding, got: ${JSON.stringify(gitGate.findings)}`,
+        );
+
+        // report.md must list all findings cleanly
+        assert.match(reportMd, /### Detailed Gate Findings/);
+        assert.match(reportMd, /config\/storage\.js:3.*AWS/);
+        assert.match(reportMd, /dayjs.*not pinned/);
+        assert.match(reportMd, /added stuff/);
+        assert.equal(reportMd.includes(syntheticAws), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

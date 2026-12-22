@@ -293,7 +293,7 @@ const COMMANDS = {
           status: criteriaCheck.ok ? GateStatus.PASSED : GateStatus.FAILED,
           message: criteriaCheck.ok
             ? "Acceptance Criteria integrity intact (no tampering detected)"
-            : criteriaCheck.violations.map((v) => `[FAIL] ${v}`).join("\n   "),
+            : `${criteriaCheck.violations.length} acceptance criteria integrity violation(s) detected`,
         },
         policy,
       );
@@ -302,6 +302,7 @@ const COMMANDS = {
         name: policy.gates.spec_integrity.name,
         required: policy.gates.spec_integrity.required,
         ...g1,
+        findings: criteriaCheck.ok ? [] : criteriaCheck.violations,
       });
       if (criteriaCheck.ok) {
         if (Array.isArray(criteriaCheck.infoMessages)) {
@@ -316,7 +317,9 @@ const COMMANDS = {
             console.log(`   [INFO] ${info}`);
           }
         }
-        console.error(`   ${g1.message}`);
+        for (const v of criteriaCheck.violations) {
+          console.error(`   [FAIL] ${v}`);
+        }
         if (g1.blocking) failed = true;
       }
 
@@ -329,7 +332,7 @@ const COMMANDS = {
           status: threatCheck.ok ? GateStatus.PASSED : GateStatus.FAILED,
           message: threatCheck.ok
             ? "Threat model coverage verified for active stories"
-            : threatCheck.violations.map((v) => `[FAIL] ${v}`).join("\n   "),
+            : `${threatCheck.violations.length} threat model coverage violation(s) detected`,
         },
         policy,
       );
@@ -338,6 +341,7 @@ const COMMANDS = {
         name: policy.gates.threat_modeling.name,
         required: policy.gates.threat_modeling.required,
         ...g2,
+        findings: threatCheck.ok ? [] : threatCheck.violations,
       });
       if (threatCheck.ok) {
         if (threatCheck.waived && threatCheck.waived.length > 0) {
@@ -345,7 +349,9 @@ const COMMANDS = {
         }
         console.log("   [PASS] Threat model coverage verified for active stories");
       } else {
-        console.error(`   ${g2.message}`);
+        for (const v of threatCheck.violations) {
+          console.error(`   [FAIL] ${v}`);
+        }
         if (g2.blocking) failed = true;
       }
 
@@ -380,15 +386,32 @@ const COMMANDS = {
         process.execPath,
         [resolve(rootDir, "scripts/scan-secrets.mjs"), process.cwd()],
         {
-          stdio: "inherit",
+          encoding: "utf8",
         },
       );
+      if (secretsResult.stdout) process.stdout.write(secretsResult.stdout);
+      if (secretsResult.stderr) process.stderr.write(secretsResult.stderr);
+
+      const normCwd = process.cwd().replace(/\\/g, "/").replace(/\/+$/, "");
+      const secretFindings = String(secretsResult.stderr || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("[FAIL] "))
+        .map((l) => {
+          const stripped = l.replace(/^\[FAIL\]\s+/, "").replace(/\\/g, "/");
+          return stripped.startsWith(`${normCwd}/`) ? stripped.slice(normCwd.length + 1) : stripped;
+        });
+
       const g3 = evaluateGate(
         "secrets",
         {
           status: secretsResult.status === 0 ? GateStatus.PASSED : GateStatus.FAILED,
           message:
-            secretsResult.status === 0 ? "No secret leaks detected" : "Secrets scan detected potential leaks",
+            secretsResult.status === 0
+              ? "No secret leaks detected"
+              : secretFindings.length > 0
+                ? `${secretFindings.length} secret leak finding(s) detected`
+                : "Secrets scan detected potential leaks",
         },
         policy,
       );
@@ -397,6 +420,7 @@ const COMMANDS = {
         name: policy.gates.secrets.name,
         required: policy.gates.secrets.required,
         ...g3,
+        findings: secretFindings,
       });
       if (!g3.passed && g3.blocking) failed = true;
 
@@ -415,15 +439,22 @@ const COMMANDS = {
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
+      const depsFailures = depsStderrLines
+        .filter((l) => l.startsWith("[FAIL] "))
+        .map((l) => l.replace(/^\[FAIL\]\s+/, ""));
       const depsWarnings = depsStderrLines
         .filter((l) => /^warning:/i.test(l))
         .map((l) => l.replace(/^warning:\s*/i, ""));
+      const depsFindings = [...depsFailures, ...depsWarnings];
 
       let g4Input;
       if (depsResult.status !== 0) {
         g4Input = {
           status: GateStatus.FAILED,
-          message: "Dependencies verification failed",
+          message:
+            depsFailures.length > 0
+              ? `${depsFailures.length} dependency verification violation(s) detected`
+              : "Dependencies verification failed",
         };
       } else if (depsWarnings.length > 0) {
         g4Input = {
@@ -451,6 +482,7 @@ const COMMANDS = {
         name: policy.gates.dependencies.name,
         required: policy.gates.dependencies.required,
         ...g4,
+        findings: depsFindings,
       });
       if (!g4.passed && g4.blocking) failed = true;
 
@@ -461,9 +493,18 @@ const COMMANDS = {
         [resolve(rootDir, "scripts/audit-git.mjs"), process.cwd()],
         {
           cwd: process.cwd(),
-          stdio: "inherit",
+          encoding: "utf8",
         },
       );
+      if (gitResult.stdout) process.stdout.write(gitResult.stdout);
+      if (gitResult.stderr) process.stderr.write(gitResult.stderr);
+
+      const gitFindings = `${gitResult.stdout || ""}\n${gitResult.stderr || ""}`
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("[FAIL] ") && !l.startsWith("[FAIL] Git Audit Failed:"))
+        .map((l) => l.replace(/^\[FAIL\]\s+/, ""));
+
       const g5 = evaluateGate(
         "git_audit",
         {
@@ -471,7 +512,9 @@ const COMMANDS = {
           message:
             gitResult.status === 0
               ? "Git commit conventions and history valid"
-              : "Git commit standards audit failed",
+              : gitFindings.length > 0
+                ? `${gitFindings.length} non-conventional commit(s) detected`
+                : "Git commit standards audit failed",
         },
         policy,
       );
@@ -480,6 +523,7 @@ const COMMANDS = {
         name: policy.gates.git_audit.name,
         required: policy.gates.git_audit.required,
         ...g5,
+        findings: gitFindings,
       });
       if (!g5.passed && g5.blocking) failed = true;
 
