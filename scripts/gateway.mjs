@@ -114,6 +114,128 @@ function tokenizeShellArgs(argStr) {
 }
 
 /**
+ * Extracts file targets of unquoted shell output redirections (`>`, `>>`, `>|`).
+ * Respects single quotes, double quotes, and backslash escapes so `>` inside quoted
+ * strings (such as JS arrow functions `=>` or literal `'>'` arguments) is ignored.
+ *
+ * @param {string} command
+ * @returns {string[]}
+ */
+export function extractUnquotedRedirectTargets(command) {
+  const targets = [];
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+
+    if (inDouble) {
+      if (ch === "\\" && i + 1 < command.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+
+    if (ch === "\\" && i + 1 < command.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+
+    if (ch === ">") {
+      // Skip `>>`, `>|`, or fd duplication like `>&2`
+      let j = i + 1;
+      if (command[j] === "&") {
+        // File descriptor duplication (e.g., 2>&1) is not a file write target
+        i = j;
+        continue;
+      }
+      if (command[j] === ">" || command[j] === "|") {
+        j++;
+      }
+
+      // Skip whitespace between operator and target path
+      while (j < command.length && /\s/.test(command[j])) {
+        j++;
+      }
+
+      // Read the destination token (supporting quoted paths such as > "src/new file.js")
+      let token = "";
+      let tokSingle = false;
+      let tokDouble = false;
+      while (j < command.length) {
+        const c = command[j];
+        if (tokSingle) {
+          if (c === "'") {
+            tokSingle = false;
+          } else {
+            token += c;
+          }
+          j++;
+          continue;
+        }
+        if (tokDouble) {
+          if (c === "\\" && j + 1 < command.length) {
+            token += command[j + 1];
+            j += 2;
+            continue;
+          }
+          if (c === '"') {
+            tokDouble = false;
+          } else {
+            token += c;
+          }
+          j++;
+          continue;
+        }
+        if (c === "\\" && j + 1 < command.length) {
+          token += command[j + 1];
+          j += 2;
+          continue;
+        }
+        if (c === "'") {
+          tokSingle = true;
+          j++;
+          continue;
+        }
+        if (c === '"') {
+          tokDouble = true;
+          j++;
+          continue;
+        }
+        if (/[\s;&|<>]/.test(c)) {
+          break;
+        }
+        token += c;
+        j++;
+      }
+
+      const cleaned = token.trim();
+      if (cleaned && cleaned !== "/dev/null" && cleaned.toLowerCase() !== "nul") {
+        targets.push(cleaned);
+      }
+      i = j - 1;
+    }
+  }
+
+  return targets;
+}
+
+/**
  * Parses command strings to determine target dependencies or file paths.
  * @param {string} command
  * @param {string} [projectRoot]
@@ -310,12 +432,12 @@ export function parseCommandIntent(command, projectRoot = process.cwd()) {
     }
   }
 
-  // 3. Shell redirection to files (> or >>)
-  const redirectMatch = trimmed.match(/>>?\s*([^\s;&|]+)/);
-  if (redirectMatch) {
+  // 3. Shell redirection to files (> or >>) — quote-aware so `>` inside quotes (e.g. JS `=>`) is ignored
+  const redirectTargets = extractUnquotedRedirectTargets(trimmed);
+  if (redirectTargets.length > 0) {
     return {
       intent: "write",
-      targets: [redirectMatch[1].trim()],
+      targets: redirectTargets,
     };
   }
 

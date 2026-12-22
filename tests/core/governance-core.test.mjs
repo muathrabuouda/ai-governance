@@ -72,6 +72,7 @@ import {
 import {
   executeAgentAction,
   interceptShellCommand,
+  parseCommandIntent,
   getAgentExecutionHistory,
   getAgentExecutionLogPath,
   verifyGatewayEnforcement,
@@ -4112,6 +4113,82 @@ What we protect: Appointment ownership.
 
         // Verify blocked redirect never created src/refund.js
         assert.equal(existsSync(join(tempDir, "src", "refund.js")), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("gateway redirect parsing ignores quoted '>' (JS arrow =>) and blocks overwriting existing tests (#32)", () => {
+      // 1. Quote-aware intent parsing unit checks
+      assert.deepEqual(parseCommandIntent('printf "x => y" > tests/booking/cancel.test.ts'), {
+        intent: "write",
+        targets: ["tests/booking/cancel.test.ts"],
+      });
+      assert.deepEqual(
+        parseCommandIntent(
+          'printf "export const refund = (a) => ({ ...a, refunded: true });\\n" > src/refund.js',
+        ),
+        {
+          intent: "write",
+          targets: ["src/refund.js"],
+        },
+      );
+      assert.deepEqual(parseCommandIntent("echo hi '>' src/x.js"), {
+        intent: "exec",
+        targets: ["echo"],
+      });
+      assert.deepEqual(parseCommandIntent('echo "// extra" >> tests/booking/cancel.test.ts'), {
+        intent: "write",
+        targets: ["tests/booking/cancel.test.ts"],
+      });
+
+      // 2. End-to-end gateway enforcement + audit verification
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-32-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests", "booking"), { recursive: true });
+        writeFileSync(join(tempDir, "tests", "booking", "cancel.test.ts"), "export const ok = 1;\n", "utf8");
+        initAgentContract(tempDir, true);
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore: init"', { cwd: tempDir });
+
+        // Overwriting existing test with JS arrow => inside quotes MUST be blocked
+        const blockedOverwrite = interceptShellCommand('echo "x => y" > tests/booking/cancel.test.ts', {
+          projectRoot: tempDir,
+        });
+        assert.equal(blockedOverwrite.allowed, false);
+        assert.match(blockedOverwrite.error || "", /modifyExistingTestFiles/);
+        assert.equal(
+          readFileSync(join(tempDir, "tests", "booking", "cancel.test.ts"), "utf8"),
+          "export const ok = 1;\n",
+        );
+
+        // Appending with >> to existing test MUST also be blocked
+        const blockedAppend = interceptShellCommand('echo "// extra" >> tests/booking/cancel.test.ts', {
+          projectRoot: tempDir,
+        });
+        assert.equal(blockedAppend.allowed, false);
+        assert.match(blockedAppend.error || "", /modifyExistingTestFiles/);
+
+        // Legitimate write with JS arrow => to src/refund.js MUST succeed, log src/refund.js, and pass agent:audit
+        const allowedWrite = interceptShellCommand('echo "export const refund = (a) => a;" > src/refund.js', {
+          projectRoot: tempDir,
+        });
+        assert.equal(allowedWrite.allowed, true);
+        assert.equal(allowedWrite.exitCode, 0);
+
+        const history = getAgentExecutionHistory(tempDir);
+        assert.ok(
+          history.some((h) => h.action === "write" && h.target === "src/refund.js" && h.status === "SUCCESS"),
+          `Expected write -> src/refund.js in log, got: ${JSON.stringify(history)}`,
+        );
+
+        const audit = auditAgentChanges(tempDir);
+        assert.equal(audit.passed, true, `Expected audit to pass, got: ${audit.violations.join("; ")}`);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
