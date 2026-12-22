@@ -931,8 +931,9 @@ const COMMANDS = {
   },
   "agent:check": {
     description:
-      "Check pre-execution agent permission: governance agent:check --action=<action> --target=<path>",
+      "Check pre-execution agent permission: governance agent:check --action=<write|modify|delete|add_dependency|exec> --target=<path>",
     action: () => {
+      assertAllowedFlags("agent:check", args, { prefixes: ["--action=", "--target="] });
       const actionArg = args
         .find((a) => a.startsWith("--action="))
         ?.replace("--action=", "")
@@ -944,7 +945,7 @@ const COMMANDS = {
 
       if (!actionArg || !targetArg) {
         console.error(
-          "Usage: governance agent:check --action=<write|modify|delete|add_dependency> --target=<path>",
+          "Usage: governance agent:check --action=<write|modify|delete|add_dependency|exec> --target=<path>",
         );
         process.exit(1);
       }
@@ -1013,7 +1014,7 @@ const COMMANDS = {
       }
 
       console.error(
-        "Usage:\n  governance exec -- <shell command>\n  governance exec --action=<write|modify|delete|add_dependency> --target=<path>",
+        "Usage:\n  governance exec -- <shell command>\n  governance exec --action=<write|modify|delete|add_dependency|exec> --target=<path>",
       );
       process.exit(1);
     },

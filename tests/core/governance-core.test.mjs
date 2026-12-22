@@ -3990,5 +3990,65 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("agent:check and canAgentExecuteAction reject unknown actions fail-closed (#29)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-29-"));
+      try {
+        initAgentContract(tempDir, true);
+
+        // 1. Direct API checks fail closed on unknown or empty actions
+        const installCheck = canAgentExecuteAction("install", "left-pad", { projectRoot: tempDir });
+        assert.equal(installCheck.allowed, false);
+        assert.equal(installCheck.rule, "contract:unknownAction");
+        assert.match(installCheck.reason || "", /write, modify, delete, add_dependency, exec/);
+
+        const emptyCheck = canAgentExecuteAction("", "anything", { projectRoot: tempDir });
+        assert.equal(emptyCheck.allowed, false);
+        assert.equal(emptyCheck.rule, "contract:unknownAction");
+
+        // 2. CLI agent:check rejects unknown actions with exit 1 and lists valid actions
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const cliInstall = spawnSync(
+          process.execPath,
+          [cliBin, "agent:check", "--action=install", "--target=left-pad"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(cliInstall.status, 1);
+        assert.match(cliInstall.stderr, /contract:unknownAction/);
+        assert.match(cliInstall.stderr, /write, modify, delete, add_dependency, exec/);
+
+        // 3. Usage and --help list exec
+        const cliUsage = spawnSync(process.execPath, [cliBin, "agent:check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(cliUsage.status, 1);
+        assert.match(cliUsage.stderr, /write\|modify\|delete\|add_dependency\|exec/);
+
+        // 4. Known actions retain expected behavior
+        assert.equal(
+          canAgentExecuteAction("write", "src/feature.ts", { projectRoot: tempDir }).allowed,
+          true,
+        );
+        assert.equal(
+          canAgentExecuteAction("modify", "src/feature.ts", { projectRoot: tempDir }).allowed,
+          true,
+        );
+        assert.equal(
+          canAgentExecuteAction("delete", "src/feature.ts", { projectRoot: tempDir }).allowed,
+          true,
+        );
+        assert.equal(
+          canAgentExecuteAction("add_dependency", "left-pad", { projectRoot: tempDir }).allowed,
+          false,
+        );
+        assert.equal(
+          canAgentExecuteAction("exec", "npm test", { projectRoot: tempDir, command: "npm test" }).allowed,
+          true,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

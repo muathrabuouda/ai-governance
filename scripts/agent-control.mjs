@@ -581,15 +581,31 @@ export function loadApprovedDependencyNames(projectRoot = process.cwd()) {
 }
 
 /**
+ * Exhaustive allowlist of recognized agent actions enforced fail-closed by canAgentExecuteAction().
+ * @readonly
+ * @type {readonly string[]}
+ */
+export const VALID_AGENT_ACTIONS = ["write", "modify", "delete", "add_dependency", "exec"];
+
+/**
  * Pre-execution permission check to determine if an action by an agent on a target path is permitted.
  * Can be invoked prior to writing, modifying, or deleting files or running dependency commands.
+ * Fails closed on any unknown or empty action name.
  *
- * @param {string} action - Action type: "write" | "modify" | "delete" | "add_dependency"
+ * @param {string} action - Action type: "write" | "modify" | "delete" | "add_dependency" | "exec"
  * @param {string} targetPath - Relative target path or package identifier
  * @param {object} [context] - Context details (e.g. { projectRoot })
  * @returns {{ allowed: boolean, reason: string|null, rule: string|null }}
  */
 export function canAgentExecuteAction(action, targetPath, context = {}) {
+  if (!action || !VALID_AGENT_ACTIONS.includes(action)) {
+    return {
+      allowed: false,
+      reason: `Unknown action "${action || ""}". Valid actions are: ${VALID_AGENT_ACTIONS.join(", ")}.`,
+      rule: "contract:unknownAction",
+    };
+  }
+
   const projectRoot = context.projectRoot || process.cwd();
   const contract = loadAgentContract(projectRoot);
 
