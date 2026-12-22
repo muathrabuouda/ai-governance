@@ -9,6 +9,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, chmodSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadAgentContract } from "./agent-control.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -532,18 +533,35 @@ export function addThreatModel(storyNumber, title = "Feature Security", targetDo
   return true;
 }
 
+const AGENT_RULES_START_TAG = "<!-- BEGIN GOVERNANCE INVARIANTS -->";
+const AGENT_RULES_END_TAG = "<!-- END GOVERNANCE INVARIANTS -->";
+
 /**
- * Generates AI agent instructions (.cursorrules, CLAUDE.md, and .github/copilot-instructions.md).
- * Uses managed comment tags to preserve existing user instructions and merge safely.
+ * Builds the canonical managed governance rules block dynamically from the project's
+ * Agent Governance Contract (.governance/agent-contract.json merged with defaults).
+ *
  * @param {string} [projectRoot]
+ * @returns {string}
  */
-export function generateAgentRules(projectRoot = process.cwd()) {
-  console.log(`\nGenerating AI Agent Governance Rules in: ${projectRoot}...\n`);
+export function buildManagedAgentRules(projectRoot = process.cwd()) {
+  const contract = loadAgentContract(projectRoot);
+  const protectedBullets = (contract.protectedPaths || []).map((p) => `  - ${p}`).join("\n");
 
-  const startTag = "<!-- BEGIN GOVERNANCE INVARIANTS -->";
-  const endTag = "<!-- END GOVERNANCE INVARIANTS -->";
+  const gatewayLines = [];
+  if (contract.enforceGateway || contract.forbiddenActions?.arbitraryExecution) {
+    gatewayLines.push(
+      "- Active Execution Gateway: Route all file modifications and shell commands through `governance exec -- <command>` (or `governance exec --action=<type> --target=<path> -- <command>`). Direct edits outside the gateway fail `governance agent:audit`.",
+    );
+  }
 
-  const managedRules = `${startTag}
+  const activeForbidden = Object.entries(contract.forbiddenActions || {})
+    .filter(([, enabled]) => Boolean(enabled))
+    .map(([key]) => key);
+  if (activeForbidden.length > 0) {
+    gatewayLines.push(`- Forbidden Actions: ${activeForbidden.join(", ")}.`);
+  }
+
+  return `${AGENT_RULES_START_TAG}
 # AI Agent Governance & Engineering Invariants (Managed by ai-governance-engine)
 # Core Law: "No code without proof"
 
@@ -560,13 +578,24 @@ export function generateAgentRules(projectRoot = process.cwd()) {
 - Conventional Commits: Formulate atomic commits strictly following conventional commit standards.
 
 ## 3. Agent Permission Boundaries & Protected Paths
+${gatewayLines.join("\n")}
 - The following paths are strictly protected from automated agent modification without explicit human signoff:
-  - .governance/state.json, .governance/policy.json, .governance/agent-contract.json
-  - docs/foundation/adr/** (Existing ADRs are immutable)
-  - docs/foundation/01-ambiguity.md
-  - LICENSE / LICENSE.md
+${protectedBullets}
 - Modifying protected paths or deleting test files will cause an immediate failure during "governance agent:audit".
-${endTag}`;
+${AGENT_RULES_END_TAG}`;
+}
+
+/**
+ * Generates AI agent instructions (.cursorrules, CLAUDE.md, and .github/copilot-instructions.md).
+ * Uses managed comment tags to preserve existing user instructions and merge safely.
+ * @param {string} [projectRoot]
+ */
+export function generateAgentRules(projectRoot = process.cwd()) {
+  console.log(`\nGenerating AI Agent Governance Rules in: ${projectRoot}...\n`);
+
+  const startTag = AGENT_RULES_START_TAG;
+  const endTag = AGENT_RULES_END_TAG;
+  const managedRules = buildManagedAgentRules(projectRoot);
 
   /**
    * Merges managed block into existing file content or creates fresh.

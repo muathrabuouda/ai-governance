@@ -4315,5 +4315,45 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance rules builds protected paths from agent-contract.json and documents governance exec (#35)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-35-"));
+      try {
+        initAgentContract(tempDir, true);
+        const contractPath = join(tempDir, ".governance", "agent-contract.json");
+        const contract = JSON.parse(readFileSync(contractPath, "utf8"));
+        contract.protectedPaths.push("src/payments.js");
+        writeFileSync(contractPath, JSON.stringify(contract, null, 2), "utf8");
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const rulesRes = spawnSync(process.execPath, [cliBin, "rules"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(rulesRes.status, 0, `governance rules failed: ${rulesRes.stderr}`);
+
+        for (const relFile of ["CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"]) {
+          const text = readFileSync(join(tempDir, relFile), "utf8");
+          assert.ok(
+            text.includes("src/payments.js"),
+            `${relFile} must include custom protected path src/payments.js`,
+          );
+          assert.ok(
+            text.includes(".governance/authorized-approvers.json"),
+            `${relFile} must include contract protected paths`,
+          );
+          assert.ok(
+            text.includes("docs/standards/dependencies.md"),
+            `${relFile} must include dependencies.md`,
+          );
+          assert.ok(
+            text.includes("governance exec"),
+            `${relFile} must instruct agent to use governance exec`,
+          );
+        }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
