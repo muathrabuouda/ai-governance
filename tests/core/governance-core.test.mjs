@@ -119,7 +119,8 @@ describe("Governance Core Integration Tests", () => {
       assert.equal(res.passed, true);
       assert.equal(res.blocking, false);
       assert.equal(res.status, GateStatus.REQUIRES_REVIEW);
-      assert.match(res.message, /\[WARN\]/);
+      assert.equal(res.message.startsWith("[WARN]"), false);
+      assert.match(res.message, /Optional Gate.*Minor lint/);
     });
 
     test("handles skipped gate based on on_missing policy", () => {
@@ -138,7 +139,7 @@ describe("Governance Core Integration Tests", () => {
       const resWarn = evaluateGate("gate_warn", { status: GateStatus.NOT_CONFIGURED }, policyFail);
       assert.equal(resWarn.passed, false);
       assert.equal(resWarn.blocking, false);
-      assert.equal(resWarn.status, GateStatus.SKIPPED);
+      assert.equal(resWarn.status, GateStatus.REQUIRES_REVIEW);
     });
 
     test("loads strict profile and overrides all gates to required", () => {
@@ -3666,6 +3667,68 @@ What we protect: Appointment ownership.
         assert.match(reportMd, /dayjs.*not pinned/);
         assert.match(reportMd, /added stuff/);
         assert.equal(reportMd.includes(syntheticAws), false);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("advisory missing gates use REQUIRES_REVIEW consistently and store clean prefix-free messages (#24)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-24-"));
+      try {
+        const standardPolicy = loadPolicy(tempDir, "standard");
+        const strictPolicy = loadPolicy(tempDir, "strict");
+
+        // 1. Under standard, missing formatter and missing linter are treated identically as REQUIRES_REVIEW
+        const fmtStd = evaluateGate(
+          "formatting",
+          { status: GateStatus.NOT_CONFIGURED, message: "No project code formatter configured" },
+          standardPolicy,
+        );
+        const lintStd = evaluateGate(
+          "static_analysis",
+          { status: GateStatus.NOT_CONFIGURED, message: "No project linter configured" },
+          standardPolicy,
+        );
+        assert.equal(fmtStd.status, GateStatus.REQUIRES_REVIEW);
+        assert.equal(lintStd.status, GateStatus.REQUIRES_REVIEW);
+        assert.equal(fmtStd.blocking, false);
+        assert.equal(lintStd.blocking, false);
+        assert.equal(/^\[(WARN|INFO|FAIL)\]/.test(fmtStd.message), false);
+        assert.equal(/^\[(WARN|INFO|FAIL)\]/.test(lintStd.message), false);
+
+        // 2. Under strict, missing formatter fails with plain English (no raw "not_configured" enum or [FAIL] prefix)
+        const fmtStrict = evaluateGate(
+          "formatting",
+          { status: GateStatus.NOT_CONFIGURED, message: "No project code formatter configured" },
+          strictPolicy,
+        );
+        assert.equal(fmtStrict.status, GateStatus.FAILED);
+        assert.equal(fmtStrict.blocking, true);
+        assert.match(fmtStrict.message, /required by the strict profile/i);
+        assert.equal(fmtStrict.message.includes("not_configured"), false);
+        assert.equal(fmtStrict.message.startsWith("[FAIL]"), false);
+
+        // 3. A SKIPPED gate never drives REQUIRES_REVIEW in generateVerdict()
+        const verdictOnlySkipped = generateVerdict(
+          {
+            gateResults: [
+              {
+                key: "design_system",
+                name: "UI Design Tokens",
+                required: false,
+                status: GateStatus.SKIPPED,
+                passed: false,
+                blocking: false,
+                message: "UI Design Tokens skipped: No frontend files",
+              },
+            ],
+            policy: standardPolicy,
+            stacks: [{ name: "Node.js", type: "node", hasInstalledDeps: true }],
+            startTime: Date.now() - 5,
+          },
+          tempDir,
+        );
+        assert.equal(verdictOnlySkipped.verdict, "APPROVED");
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

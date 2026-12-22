@@ -559,7 +559,9 @@ const COMMANDS = {
           policy,
         );
         lastFormatGate = g;
-        console.log(`   ${g.message}`);
+        const badge =
+          g.status === GateStatus.FAILED ? "FAIL" : g.status === GateStatus.REQUIRES_REVIEW ? "WARN" : "INFO";
+        console.log(`   [${badge}] ${g.message}`);
         if (!g.passed && g.blocking) failed = true;
       }
       gateResults.push({
@@ -601,7 +603,9 @@ const COMMANDS = {
           policy,
         );
         lastLintGate = g;
-        console.log(`   ${g.message}`);
+        const badge =
+          g.status === GateStatus.FAILED ? "FAIL" : g.status === GateStatus.REQUIRES_REVIEW ? "WARN" : "INFO";
+        console.log(`   [${badge}] ${g.message}`);
         if (!g.passed && g.blocking) failed = true;
       }
       gateResults.push({
@@ -669,7 +673,9 @@ const COMMANDS = {
           policy,
         );
         lastTestGate = g;
-        console.log(`\n${g.message}`);
+        const badge =
+          g.status === GateStatus.FAILED ? "FAIL" : g.status === GateStatus.REQUIRES_REVIEW ? "WARN" : "INFO";
+        console.log(`\n   [${badge}] ${g.message}`);
         if (!g.passed && g.blocking) failed = true;
       }
       gateResults.push({
@@ -753,11 +759,7 @@ const COMMANDS = {
         process.exit(1);
       } else if (verdict.verdict === "REQUIRES_REVIEW") {
         const reviewGates = gateResults
-          .filter(
-            (g) =>
-              g.status === GateStatus.REQUIRES_REVIEW ||
-              (g.status === GateStatus.SKIPPED && g.message?.includes("[WARN]")),
-          )
+          .filter((g) => g.status === GateStatus.REQUIRES_REVIEW)
           .map((g) => g.name || g.key);
         if (reviewGates.length > 0) {
           console.log(

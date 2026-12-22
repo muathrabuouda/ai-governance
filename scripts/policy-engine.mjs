@@ -54,7 +54,7 @@ export const BUILTIN_PROFILES = {
       secrets: { required: true, on_missing: "fail", on_failure: "fail" },
       git_audit: { required: true, on_missing: "fail", on_failure: "fail" },
       dependencies: { required: true, on_missing: "warn", on_failure: "fail" },
-      formatting: { required: false, on_missing: "skip", on_failure: "warn" },
+      formatting: { required: false, on_missing: "warn", on_failure: "warn" },
       static_analysis: { required: false, on_missing: "warn", on_failure: "warn" },
       test_suite: { required: true, on_missing: "fail", on_failure: "fail" },
       design_system: { required: false, on_missing: "skip", on_failure: "warn" },
@@ -120,7 +120,7 @@ export const DEFAULT_POLICY = {
     formatting: {
       name: "Code Formatting",
       required: false,
-      on_missing: "skip",
+      on_missing: "warn",
       on_failure: "warn",
     },
     static_analysis: {
@@ -307,8 +307,8 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
         blocking: false,
         status: GateStatus.REQUIRES_REVIEW,
         message: result.message
-          ? `[WARN] ${gateConfig.name} check failed (optional gate, non-blocking): ${result.message}`
-          : `[WARN] ${gateConfig.name} check failed (optional gate, non-blocking)`,
+          ? `${gateConfig.name} check failed (optional gate, non-blocking): ${result.message}`
+          : `${gateConfig.name} check failed (optional gate, non-blocking)`,
       };
     }
 
@@ -316,7 +316,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
       passed: false,
       blocking: true,
       status: GateStatus.FAILED,
-      message: result.message || `[FAIL] ${gateConfig.name} failed verification`,
+      message: result.message || `${gateConfig.name} failed verification`,
     };
   }
 
@@ -325,11 +325,14 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
     const onMissing = gateConfig.on_missing || (gateConfig.required ? "fail" : "skip");
 
     if (gateConfig.required && onMissing === "fail") {
+      const detail = result.message
+        ? result.message.charAt(0).toLowerCase() + result.message.slice(1)
+        : "it is not configured";
       return {
         passed: false,
         blocking: true,
         status: GateStatus.FAILED,
-        message: `[FAIL] ${gateConfig.name} is REQUIRED by policy but was ${status.toLowerCase()}! (Reason: ${result.message || "Not configured"})`,
+        message: `${gateConfig.name} is required by the ${policy.profile || "active"} profile but ${detail}`,
       };
     }
 
@@ -337,8 +340,8 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
       return {
         passed: false,
         blocking: false,
-        status: GateStatus.SKIPPED,
-        message: `[WARN] ${gateConfig.name} is not configured: ${result.message || "Skipped by policy"}`,
+        status: GateStatus.REQUIRES_REVIEW,
+        message: `${gateConfig.name} is not configured: ${result.message || "Review recommended"}`,
       };
     }
 
@@ -346,7 +349,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
       passed: false,
       blocking: false,
       status: GateStatus.SKIPPED,
-      message: `[INFO] ${gateConfig.name} skipped: ${result.message || "Not configured"}`,
+      message: `${gateConfig.name} skipped: ${result.message || "Not configured"}`,
     };
   }
 
@@ -357,7 +360,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
       passed: !isBlocking,
       blocking: isBlocking,
       status: GateStatus.REQUIRES_REVIEW,
-      message: `[WARN] ${gateConfig.name} requires human review: ${result.message || "Review required"}`,
+      message: `${gateConfig.name} requires human review: ${result.message || "Review required"}`,
     };
   }
 
@@ -366,7 +369,7 @@ export function evaluateGate(gateKey, result, policy = DEFAULT_POLICY) {
     passed: false,
     blocking: true,
     status: GateStatus.FAILED,
-    message: `[FAIL] Unknown outcome status for gate "${gateKey}"`,
+    message: `Unknown outcome status for gate "${gateKey}"`,
   };
 }
 

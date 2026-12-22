@@ -55,11 +55,7 @@ export function generateVerdict({ gateResults, policy, stacks, startTime }, proj
   const state = loadGovernanceState(projectRoot);
 
   const failedGates = gateResults.filter((g) => !g.passed && g.blocking);
-  const warningGates = gateResults.filter(
-    (g) =>
-      g.status === GateStatus.REQUIRES_REVIEW ||
-      (g.status === GateStatus.SKIPPED && g.message?.includes("[WARN]")),
-  );
+  const warningGates = gateResults.filter((g) => g.status === GateStatus.REQUIRES_REVIEW);
 
   let overallVerdict = "APPROVED";
   let summaryReason = "All active verification gates passed";
