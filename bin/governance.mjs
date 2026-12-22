@@ -21,6 +21,7 @@ import {
   getStatus,
   addThreatModel,
   generateAgentRules,
+  verifyAgentRulesIntegrity,
   installGitHooks,
   installCiWorkflow,
 } from "../scripts/scaffold.mjs";
@@ -767,6 +768,25 @@ const COMMANDS = {
           passed: false,
           blocking: true,
           message: criteriaTraceAudit.violations.join("; "),
+        });
+        failed = true;
+      }
+
+      // 10b. Verify managed agent rules integrity (CLAUDE.md, .cursorrules, copilot-instructions.md)
+      const rulesIntegrity = verifyAgentRulesIntegrity(process.cwd());
+      if (!rulesIntegrity.ok) {
+        for (const v of rulesIntegrity.violations) {
+          console.error(`   [FAIL] Agent Rules Integrity: ${v}`);
+        }
+        gateResults.push({
+          key: "agent_rules_integrity",
+          name: "Agent Rules Integrity",
+          required: true,
+          status: GateStatus.FAILED,
+          passed: false,
+          blocking: true,
+          message: `${rulesIntegrity.violations.length} managed agent rule file(s) tampered or drifted`,
+          findings: rulesIntegrity.violations,
         });
         failed = true;
       }

@@ -37,7 +37,7 @@ import {
   verifyThreatModelCoverage,
   auditAdrFiles,
 } from "../../scripts/state-guardian.mjs";
-import { parseAdrStatus } from "../../scripts/scaffold.mjs";
+import { parseAdrStatus, verifyAgentRulesIntegrity } from "../../scripts/scaffold.mjs";
 
 import { detectStacks, isExecutableAvailable } from "../../scripts/stack-runner.mjs";
 import {
@@ -4351,6 +4351,64 @@ What we protect: Patient appointment ownership and availability.
             `${relFile} must instruct agent to use governance exec`,
           );
         }
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("CLAUDE.md and .cursorrules are protected from gateway rewrites and verified by check (#36)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-36-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Test Engineer"', { cwd: tempDir });
+        execSync('git config user.email "test@example.com"', { cwd: tempDir });
+
+        initAgentContract(tempDir, true);
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "rules"], { cwd: tempDir, encoding: "utf8" }).status,
+          0,
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit -q --no-gpg-sign -m "chore(governance): add agent rules"', { cwd: tempDir });
+
+        const weakFile = join(tempDir, "weak.md");
+        const origClaude = readFileSync(join(tempDir, "CLAUDE.md"), "utf8");
+        writeFileSync(
+          weakFile,
+          origClaude.replace("strictly forbidden from weakening", "allowed to weaken"),
+          "utf8",
+        );
+
+        // 1. Gateway MUST deny cp overwriting CLAUDE.md and .cursorrules
+        const cpClaude = interceptShellCommand("cp weak.md CLAUDE.md", { projectRoot: tempDir });
+        assert.equal(cpClaude.allowed, false);
+        assert.match(cpClaude.error || "", /protectedPaths:CLAUDE\.md/);
+
+        const cpCursor = interceptShellCommand("cp weak.md .cursorrules", { projectRoot: tempDir });
+        assert.equal(cpCursor.allowed, false);
+        assert.match(cpCursor.error || "", /protectedPaths:\.cursorrules/);
+
+        // 2. Direct edit weakening CLAUDE.md fails BOTH agent:audit (PROTECTED PATH) and verifyAgentRulesIntegrity()
+        writeFileSync(
+          join(tempDir, "CLAUDE.md"),
+          origClaude.replace("strictly forbidden from weakening", "allowed to weaken"),
+          "utf8",
+        );
+        const auditRes = auditAgentChanges(tempDir);
+        assert.equal(auditRes.passed, false);
+        assert.ok(auditRes.violations.some((v) => v.includes("[PROTECTED PATH]") && v.includes("CLAUDE.md")));
+
+        const rulesCheck = verifyAgentRulesIntegrity(tempDir);
+        assert.equal(rulesCheck.ok, false);
+        assert.match(rulesCheck.violations[0], /CLAUDE\.md.*modified or drifted/i);
+
+        // 3. Re-running governance rules restores integrity cleanly
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "rules"], { cwd: tempDir, encoding: "utf8" }).status,
+          0,
+        );
+        assert.equal(verifyAgentRulesIntegrity(tempDir).ok, true);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

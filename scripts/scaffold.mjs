@@ -639,6 +639,59 @@ export function generateAgentRules(projectRoot = process.cwd()) {
 }
 
 /**
+ * Verifies that the managed governance invariants block in CLAUDE.md, .cursorrules,
+ * and .github/copilot-instructions.md matches what buildManagedAgentRules() generates.
+ * Detects tampering or drift in agent rule files during `governance check`.
+ *
+ * @param {string} [projectRoot]
+ * @returns {{ ok: boolean, violations: string[], checkedFiles: string[] }}
+ */
+export function verifyAgentRulesIntegrity(projectRoot = process.cwd()) {
+  const ruleFiles = ["CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"];
+  const expectedBlock = buildManagedAgentRules(projectRoot).replace(/\r\n/g, "\n").trim();
+  const violations = [];
+  const checkedFiles = [];
+
+  for (const relFile of ruleFiles) {
+    const absPath = resolve(projectRoot, relFile);
+    if (!existsSync(absPath)) continue;
+
+    const raw = readFileSync(absPath, "utf8").replace(/\r\n/g, "\n");
+    const hasStart = raw.includes(AGENT_RULES_START_TAG);
+    const hasEnd = raw.includes(AGENT_RULES_END_TAG);
+
+    if (!hasStart && !hasEnd) {
+      // Unmanaged custom file — skip unless managed markers were partially stripped
+      continue;
+    }
+
+    checkedFiles.push(relFile);
+
+    if (!hasStart || !hasEnd) {
+      violations.push(
+        `${relFile}: managed governance rules markers are corrupted or incomplete. Run "governance rules" to restore.`,
+      );
+      continue;
+    }
+
+    const match = raw.match(new RegExp(`${AGENT_RULES_START_TAG}[\\s\\S]*?${AGENT_RULES_END_TAG}`, "m"));
+    const actualBlock = match ? match[0].trim() : "";
+
+    if (actualBlock !== expectedBlock) {
+      violations.push(
+        `${relFile}: managed governance rules block was modified or drifted from agent-contract.json. Run "governance rules" to restore.`,
+      );
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    checkedFiles,
+  };
+}
+
+/**
  * Installs Git pre-commit enforcement hook in target repository.
  * Preserves any existing pre-commit hook by appending to it safely and enforces real exit code.
  * @param {string} [projectRoot]
