@@ -58,7 +58,12 @@ import {
   canAgentExecuteAction,
   installAgentPreCommitHook,
 } from "../scripts/agent-control.mjs";
-import { interceptShellCommand, executeAgentAction, getAgentExecutionHistory } from "../scripts/gateway.mjs";
+import {
+  interceptShellCommand,
+  executeAgentAction,
+  getAgentExecutionHistory,
+  formatArgvForDisplay,
+} from "../scripts/gateway.mjs";
 import {
   computeNextTag,
   auditRepositoryTags,
@@ -976,7 +981,7 @@ const COMMANDS = {
       "Execute command or action through the Active Execution Gateway: governance exec [--action=<type> --target=<path>] [-- <command>]",
     action: () => {
       const sepIndex = process.argv.indexOf("--");
-      const shellCmd = sepIndex !== -1 ? process.argv.slice(sepIndex + 1).join(" ") : null;
+      const rawCmdArgs = sepIndex !== -1 ? process.argv.slice(sepIndex + 1) : [];
 
       const actionArg = args
         .find((a) => a.startsWith("--action="))
@@ -987,12 +992,15 @@ const COMMANDS = {
         ?.replace("--target=", "")
         .trim();
 
-      if (shellCmd) {
-        console.log(`[GATEWAY] Intercepting command execution: "${shellCmd}"...`);
-        const res = interceptShellCommand(shellCmd, {
+      if (rawCmdArgs.length > 0) {
+        const useDirectArgv = rawCmdArgs.length > 1;
+        const displayCmd = useDirectArgv ? formatArgvForDisplay(rawCmdArgs) : rawCmdArgs[0];
+        console.log(`[GATEWAY] Intercepting command execution: "${displayCmd}"...`);
+        const res = interceptShellCommand(displayCmd, {
           projectRoot: process.cwd(),
           action: actionArg || undefined,
           target: targetArg || undefined,
+          argv: useDirectArgv ? rawCmdArgs : undefined,
         });
         if (!res.allowed) {
           console.error(`\n[FAIL] Security Violation: Gateway blocked execution!`);

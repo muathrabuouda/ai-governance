@@ -423,10 +423,33 @@ export function executeAgentAction(action, target, commandFn = null, context = {
 }
 
 /**
+ * Formats an argv array into a faithfully quoted display/audit command string so
+ * spaces, quotes, and shell metacharacters are preserved for inspection and logging.
+ *
+ * @param {string[]} argv
+ * @returns {string}
+ */
+export function formatArgvForDisplay(argv) {
+  return argv
+    .map((arg) => {
+      if (arg === "") return '""';
+      if (/[\s"'\\$`|&;<>()!*?[\]{}]/.test(arg)) {
+        if (!arg.includes("'")) {
+          return `'${arg}'`;
+        }
+        return `"${arg.replace(/(["\\])/g, "\\$1")}"`;
+      }
+      return arg;
+    })
+    .join(" ");
+}
+
+/**
  * Executes a shell command through the Active Execution Gateway.
  * Intercepts potential boundary violations (unapproved dependencies, test deletions, protected writes).
+ * When `options.argv` is supplied, spawns the executable directly with `shell: false` so argument quoting is preserved verbatim.
  *
- * @param {string} commandString - Complete command line to execute
+ * @param {string} commandString - Complete command line to execute (or quoted display representation of argv)
  * @param {object} [options]
  * @returns {{ allowed: boolean, exitCode: number, stdout?: string, stderr?: string, error?: string }}
  */
@@ -493,12 +516,20 @@ export function interceptShellCommand(commandString, options = {}) {
   );
 
   const start = Date.now();
-  const spawnRes = spawnSync(commandString, {
-    cwd: projectRoot,
-    shell: true,
-    stdio: options.stdio || ["inherit", "pipe", "pipe"],
-    encoding: "utf8",
-  });
+  const useDirectArgv = Array.isArray(options.argv) && options.argv.length > 0;
+  const spawnRes = useDirectArgv
+    ? spawnSync(options.argv[0], options.argv.slice(1), {
+        cwd: projectRoot,
+        shell: false,
+        stdio: options.stdio || ["inherit", "pipe", "pipe"],
+        encoding: "utf8",
+      })
+    : spawnSync(commandString, {
+        cwd: projectRoot,
+        shell: true,
+        stdio: options.stdio || ["inherit", "pipe", "pipe"],
+        encoding: "utf8",
+      });
 
   const duration = Date.now() - start;
   const exitCode = spawnRes.status ?? (spawnRes.error ? 1 : 0);

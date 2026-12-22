@@ -4050,5 +4050,36 @@ What we protect: Appointment ownership.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance exec preserves argument quoting and spaces verbatim for multi-arg commands (#30)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-30-"));
+      try {
+        initAgentContract(tempDir, true);
+        const helperScript = join(tempDir, "capture-args.mjs");
+        const outputJson = join(tempDir, "captured.json");
+        writeFileSync(
+          helperScript,
+          `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(outputJson)}, JSON.stringify(process.argv.slice(2)), "utf8");\n`,
+          "utf8",
+        );
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const argWithSpaces = "src/new file.js";
+        const argWithQuotes = 'export const refund = "ok";';
+
+        const execRes = spawnSync(
+          process.execPath,
+          [cliBin, "exec", "--", "node", helperScript, argWithSpaces, argWithQuotes],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execRes.status, 0, `governance exec failed: ${execRes.stderr}\n${execRes.stdout}`);
+
+        const receivedArgs = JSON.parse(readFileSync(outputJson, "utf8"));
+        assert.deepEqual(receivedArgs, [argWithSpaces, argWithQuotes]);
+        assert.match(execRes.stdout, /'src\/new file\.js'/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });
