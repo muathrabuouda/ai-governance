@@ -942,7 +942,46 @@ export function approveSpec(approver = "Engineer", options = {}, projectRoot = p
   // Record explicit human sign-off for state.json and the locked 02-spec.md so pre-commit
   // agent:audit accepts the commit immediately without requiring manual approve:change calls.
   const signoffActor = String(resolvedAuthor || "Engineer").trim() || "Engineer";
-  const specRelPath = `${getGovernanceDocsRelDir(projectRoot)}/foundation/02-spec.md`;
+  const docsRel = getGovernanceDocsRelDir(projectRoot);
+  const specRelPath = `${docsRel}/foundation/02-spec.md`;
+  const progressRelPath = `${docsRel}/lifecycle/progress.md`;
+  const progressAbsPath = resolve(projectRoot, progressRelPath);
+
+  // Auto-register newly approved stories into progress.md if missing
+  if (existsSync(progressAbsPath) && addedStories.length > 0) {
+    try {
+      let progressContent = readFileSync(progressAbsPath, "utf8");
+      const specContent = existsSync(resolve(projectRoot, specRelPath))
+        ? readFileSync(resolve(projectRoot, specRelPath), "utf8")
+        : "";
+      let progressUpdated = false;
+
+      for (const sNum of addedStories) {
+        const alreadyListed = new RegExp(`- \\[[ xX]\\]\\s+Story\\s+${sNum}\\b`, "i").test(progressContent);
+        if (!alreadyListed) {
+          const titleMatch = specContent.match(
+            new RegExp(`###\\s+Story\\s+${sNum}\\s*:\\s*([^\\r\\n]+)`, "i"),
+          );
+          const storyTitle = titleMatch ? titleMatch[1].trim() : `Story ${sNum}`;
+          const suffix = progressContent.endsWith("\n") || progressContent.length === 0 ? "" : "\n";
+          progressContent += `${suffix}- [ ] Story ${sNum}: ${storyTitle} (Pending)\n`;
+          progressUpdated = true;
+        }
+      }
+
+      if (progressUpdated) {
+        writeFileSync(progressAbsPath, progressContent, "utf8");
+        approveProtectedChange(
+          progressRelPath,
+          { actor: signoffActor, reason: "Progress tracker updated via governance approve:spec" },
+          projectRoot,
+        );
+      }
+    } catch {
+      // Non-fatal if progress.md cannot be updated
+    }
+  }
+
   approveProtectedChange(
     ".governance/state.json",
     { actor: signoffActor, reason: "Specification approved via governance approve:spec" },

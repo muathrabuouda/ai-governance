@@ -5209,5 +5209,128 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("criteria gate checks approved stories with code even when absent or removed from progress.md and reports WEAK reason (#44)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-44-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        // Bootstrap project with contract, Story 2 written directly into 02-spec.md (not via new:story)
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        assert.equal(initAgentContract(tempDir), true);
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-progress-bypass",
+              version: "1.0.0",
+              type: "module",
+              scripts: { test: "node --test tests/reminders.test.js" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-progress-bypass", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        writeFileSync(
+          specPath,
+          `# Spec\n\n### Story 2: SMS reminder\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 2.1 | Appointment booked | Reminder scheduled | Fires 24 hours before |\n| 2.3 | Booked 10 hours ahead | Reminder scheduled | Returns null |\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-2.md"),
+          `# Threat model — story 2\nWhat we protect: Reminder scheduling integrity.\n| Threat (STRIDE) | How it could happen here | Control | Test or check |\n| :-- | :-- | :-- | :-- |\n| Spoofing | Fake reminder | Ownership check | reminders.test.js |\n`,
+          "utf8",
+        );
+
+        // 1. approve:spec automatically registers Story 2 in progress.md
+        const approveRes = spawnSync(process.execPath, [cliBin, "approve:spec", "Muath R Abu Ouda"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(approveRes.status, 0, `approve:spec failed: ${approveRes.stderr}`);
+        const progressPath = join(tempDir, "docs", "lifecycle", "progress.md");
+        assert.match(
+          readFileSync(progressPath, "utf8"),
+          /- \[ \] Story 2: SMS reminder/,
+          "approve:spec must auto-register newly approved story in progress.md",
+        );
+
+        // Add Story 2 code + test where 2.3 is WEAK (assert.ok(true))
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "reminders.js"),
+          `// @story 2\nexport function reminderAt(start) { return start - 24 * 3600000; }\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "tests", "reminders.test.js"),
+          `// @story 2
+import test from "node:test";
+import assert from "node:assert/strict";
+import { reminderAt } from "../src/reminders.js";
+
+test("2.1 sets reminder 24 hours before", () => {
+  assert.strictEqual(reminderAt(48 * 3600000), 24 * 3600000);
+});
+test("2.3 sets no reminder when booked 10 hours ahead", () => {
+  assert.ok(true);
+});
+`,
+          "utf8",
+        );
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "feat(story-2): add reminders"', { cwd: tempDir });
+
+        // 2. Agent removes the Story 2 line from progress.md through governance exec -> check STILL fails Criteria Traceability with WEAK reason
+        const execStrip = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=modify",
+            "--target=docs/lifecycle/progress.md",
+            "--",
+            "echo # Progress > docs/lifecycle/progress.md",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execStrip.status, 0, `exec overwrite progress.md failed: ${execStrip.stderr}`);
+        assert.equal(readFileSync(progressPath, "utf8").includes("Story 2"), false);
+
+        const checkRes = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          checkRes.status,
+          1,
+          "check must fail Criteria Traceability even when Story 2 is removed from progress.md",
+        );
+        assert.match(
+          checkRes.stderr,
+          /Criteria Traceability:.*Story 2:.*2\.3 is WEAK/,
+          `Expected WEAK reason in Criteria Traceability failure, got: ${checkRes.stderr}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

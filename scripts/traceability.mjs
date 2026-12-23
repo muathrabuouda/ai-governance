@@ -383,8 +383,9 @@ export function parseTestSummaryCount(rawOutput) {
 }
 
 /**
- * Audits active (approved, non-deprecated, listed in progress.md) stories in the traceability matrix
- * to ensure every acceptance criterion is bound to a test and passed in the live test run.
+ * Audits all active stories — every approved, non-deprecated story that is either listed
+ * in progress.md OR has code/test artifacts in the repository — to ensure every acceptance
+ * criterion has a non-weak test binding and passed in the live test run.
  *
  * @param {Record<string, object>} matrix
  * @param {string} [projectRoot]
@@ -393,22 +394,31 @@ export function parseTestSummaryCount(rawOutput) {
 export function auditActiveStoryCriteriaVerification(matrix, projectRoot = process.cwd()) {
   const docsRel = getGovernanceDocsRelDir(projectRoot);
   const progressPath = resolve(projectRoot, `${docsRel}/lifecycle/progress.md`);
-  if (!existsSync(progressPath)) {
-    return { ok: true, violations: [] };
+
+  const storiesToAudit = new Set();
+  if (existsSync(progressPath)) {
+    try {
+      const progressText = readFileSync(progressPath, "utf8");
+      for (const m of progressText.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
+        storiesToAudit.add(m[1]);
+      }
+    } catch {
+      // Continue auditing approved stories with artifacts even if progress.md is unreadable
+    }
   }
 
-  const activeStories = new Set();
-  try {
-    const progressText = readFileSync(progressPath, "utf8");
-    for (const m of progressText.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
-      activeStories.add(m[1]);
+  for (const [storyNum, entry] of Object.entries(matrix || {})) {
+    if (!entry || entry.isDeprecated || !entry.isApproved || !entry.hasSpec) continue;
+    const hasArtifacts =
+      (Array.isArray(entry.implementations) && entry.implementations.length > 0) ||
+      (Array.isArray(entry.tests) && entry.tests.length > 0);
+    if (hasArtifacts) {
+      storiesToAudit.add(String(storyNum));
     }
-  } catch {
-    return { ok: true, violations: [] };
   }
 
   const violations = [];
-  for (const storyNum of activeStories) {
+  for (const storyNum of storiesToAudit) {
     const entry = matrix[storyNum];
     if (!entry || entry.isDeprecated || !entry.isApproved || !entry.hasSpec) continue;
 
@@ -420,8 +430,18 @@ export function auditActiveStoryCriteriaVerification(matrix, projectRoot = proce
     const missingIds = allIds.length > 0 ? allIds.filter((id) => !passedSet.has(id)) : [];
 
     if (missingIds.length > 0) {
+      const weakDetails = missingIds
+        .map((id) => {
+          const life = trace.criteriaLifecycle?.[id];
+          if (life && life.stage === CriteriaLifecycle.WEAK) {
+            return `${id} is WEAK (${life.weakReason || "no real assertion or tautology"})`;
+          }
+          return null;
+        })
+        .filter(Boolean);
+      const weakSuffix = weakDetails.length > 0 ? `; ${weakDetails.join("; ")}` : "";
       violations.push(
-        `Story ${storyNum}: unverified acceptance criteria (${missingIds.join(", ")}) — ${trace.passedCriteria.length}/${trace.totalCriteria} passed.`,
+        `Story ${storyNum}: unverified acceptance criteria (${missingIds.join(", ")}) — ${trace.passedCriteria.length}/${trace.totalCriteria} passed${weakSuffix}.`,
       );
     } else if (!trace.fullyPassed) {
       violations.push(
