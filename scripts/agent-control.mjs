@@ -7,7 +7,7 @@
  * @license MIT
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -323,15 +323,171 @@ export function isPathProtected(relPath, protectedPaths = DEFAULT_AGENT_CONTRACT
 }
 
 /**
- * Audits current workspace changes against Agent Governance Contract rules.
- * Inspects modified and deleted files from git status / diff.
+ * Loads project agent contract from a specific Git base ref (for PR range audits) when available,
+ * falling back to loadAgentContract() if the contract was newly added in the PR.
+ * Enforces Fail-Closed behavior on corrupt JSON or invalid schema.
+ *
+ * @param {string} projectRoot
+ * @param {string} baseRef
+ * @returns {typeof DEFAULT_AGENT_CONTRACT}
+ */
+function loadAgentContractAtRef(projectRoot, baseRef) {
+  let rawContent = null;
+  try {
+    rawContent = execFileSync("git", ["show", `${baseRef}:.governance/agent-contract.json`], {
+      cwd: projectRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return loadAgentContract(projectRoot);
+  }
+
+  let custom;
+  try {
+    custom = JSON.parse(rawContent);
+  } catch (err) {
+    throw new Error(
+      `[Fail-Closed] Agent Contract at ${baseRef}:.governance/agent-contract.json is corrupted or invalid JSON: ${err.message}.`,
+    );
+  }
+
+  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
+    throw new Error(`[Fail-Closed] Agent Contract at ${baseRef} must be a valid JSON object.`);
+  }
+
+  return {
+    ...DEFAULT_AGENT_CONTRACT,
+    ...custom,
+    protectedPaths: [
+      ...new Set([...DEFAULT_AGENT_CONTRACT.protectedPaths, ...(custom.protectedPaths || [])]),
+    ],
+    forbiddenActions: {
+      ...DEFAULT_AGENT_CONTRACT.forbiddenActions,
+      ...(custom.forbiddenActions || {}),
+    },
+  };
+}
+
+/**
+ * Computes acceptable SHA-256 hashes for a file blob at a given Git ref (or "DELETED").
+ * Includes CRLF counterpart on Windows for LF-normalized Git blobs so gateway/sign-off records
+ * created on Windows match committed Git blobs without weakening tamper detection.
+ *
+ * @param {string} projectRoot
+ * @param {string} gitRef
+ * @param {string} normFile
+ * @param {boolean} isDeleted
+ * @returns {string[]|null}
+ */
+function getCommitFileHashes(projectRoot, gitRef, normFile, isDeleted) {
+  if (isDeleted) return ["DELETED"];
+  try {
+    const buf = execFileSync("git", ["show", `${gitRef}:${normFile}`], {
+      cwd: projectRoot,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const exactHash = createHash("sha256").update(buf).digest("hex");
+    const hashes = [exactHash];
+    if (process.platform === "win32" && !buf.includes(0) && !buf.includes(0x0d) && buf.includes(0x0a)) {
+      const crlfBuf = Buffer.from(buf.toString("binary").replace(/\n/g, "\r\n"), "binary");
+      hashes.push(createHash("sha256").update(crlfBuf).digest("hex"));
+    }
+    return hashes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `git diff --name-status --find-renames <base>...HEAD` output into normalized
+ * per-path change descriptors compatible with auditAgentChanges().
+ *
+ * @param {string} diffOutput
+ * @returns {Array<{
+ *   filePath: string,
+ *   indexStatus: string,
+ *   workTreeStatus: string,
+ *   statusCode: string,
+ *   isStaged: boolean,
+ *   isStagedDelete: boolean,
+ *   hasWorkTreeChange: boolean,
+ *   isDeleted: boolean,
+ *   isModified: boolean
+ * }>}
+ */
+function parseDiffNameStatusEntries(diffOutput) {
+  const entries = [];
+  const rawLines = diffOutput.split(/\r?\n/).filter((l) => l.trim().length > 0);
+
+  for (const line of rawLines) {
+    const parts = line.split("\t");
+    if (parts.length < 2) continue;
+
+    const rawCode = parts[0].trim();
+    const kind = rawCode[0];
+
+    if ((kind === "R" || kind === "C") && parts.length >= 3) {
+      const oldPath = unquoteGitPath(parts[1]);
+      const newPath = unquoteGitPath(parts[2]);
+
+      if (kind === "R") {
+        entries.push({
+          filePath: oldPath,
+          indexStatus: "D",
+          workTreeStatus: " ",
+          statusCode: "R",
+          isStaged: false,
+          isStagedDelete: false,
+          hasWorkTreeChange: false,
+          isDeleted: true,
+          isModified: false,
+        });
+      }
+
+      entries.push({
+        filePath: newPath,
+        indexStatus: "A",
+        workTreeStatus: " ",
+        statusCode: kind,
+        isStaged: false,
+        isStagedDelete: false,
+        hasWorkTreeChange: false,
+        isDeleted: false,
+        isModified: false,
+      });
+      continue;
+    }
+
+    const filePath = unquoteGitPath(parts[1]);
+    entries.push({
+      filePath,
+      indexStatus: kind,
+      workTreeStatus: " ",
+      statusCode: kind,
+      isStaged: false,
+      isStagedDelete: false,
+      hasWorkTreeChange: false,
+      isDeleted: kind === "D",
+      isModified: kind === "M" || kind === "T",
+    });
+  }
+
+  return entries;
+}
+
+/**
+ * Audits current workspace changes (or a commit range `<baseRef>...HEAD`) against Agent Governance Contract rules.
+ * Inspects added, modified, renamed, and deleted files from git status or git diff.
  *
  * @param {string} [projectRoot]
  * @param {{ baseRef?: string }} [options]
- * @returns {{ passed: boolean, violations: string[], warnings: string[], auditedFiles: string[] }}
+ * @returns {{ passed: boolean, violations: string[], warnings: string[], auditedFiles: string[], fileViolations: Record<string, string[]> }}
  */
-export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
-  const contract = loadAgentContract(projectRoot);
+export function auditAgentChanges(projectRoot = process.cwd(), options = {}) {
+  const baseRef =
+    typeof options?.baseRef === "string" && options.baseRef.trim() ? options.baseRef.trim() : null;
+  const contract = baseRef ? loadAgentContractAtRef(projectRoot, baseRef) : loadAgentContract(projectRoot);
   const violations = [];
   const warnings = [];
   const auditedFiles = [];
@@ -345,28 +501,10 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     fileViolations[file].push(message);
   };
 
-  let gitStatusOutput = "";
-  try {
-    gitStatusOutput = execSync("git status --porcelain -uall", {
-      cwd: projectRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch (err) {
-    // Fail-Closed: git execution failure prevents verification of agent changes
-    const msg = `[Fail-Closed] Unable to execute git status in "${projectRoot}": ${err.message || "Not a valid git repository"}. Boundary audit cannot be validated.`;
-    return {
-      passed: false,
-      violations: [msg],
-      warnings: [],
-      auditedFiles: [],
-    };
-  }
-
   let currentHead = "UNBORN";
   try {
     currentHead =
-      execSync("git rev-parse HEAD", {
+      execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: projectRoot,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
@@ -375,7 +513,67 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     currentHead = "UNBORN";
   }
 
-  const entries = parsePorcelainStatusEntries(gitStatusOutput);
+  let entries = [];
+  let validRangeHeads = null;
+
+  if (baseRef) {
+    try {
+      const mergeBase = execFileSync("git", ["merge-base", baseRef, "HEAD"], {
+        cwd: projectRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      const revList = execFileSync("git", ["rev-list", `${baseRef}..HEAD`], {
+        cwd: projectRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      validRangeHeads = new Set([mergeBase, ...revList, currentHead].filter(Boolean));
+
+      const diffOutput = execFileSync(
+        "git",
+        ["diff", "--name-status", "--find-renames", `${baseRef}...HEAD`],
+        {
+          cwd: projectRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+      entries = parseDiffNameStatusEntries(diffOutput);
+    } catch (err) {
+      const msg = `[Fail-Closed] Unable to audit commit range "${baseRef}...HEAD" in "${projectRoot}": ${err.message || "Invalid base ref or shallow clone"}. Boundary audit cannot be validated.`;
+      return {
+        passed: false,
+        violations: [msg],
+        warnings: [],
+        auditedFiles: [],
+        fileViolations: {},
+      };
+    }
+  } else {
+    let gitStatusOutput = "";
+    try {
+      gitStatusOutput = execSync("git status --porcelain -uall", {
+        cwd: projectRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (err) {
+      // Fail-Closed: git execution failure prevents verification of agent changes
+      const msg = `[Fail-Closed] Unable to execute git status in "${projectRoot}": ${err.message || "Not a valid git repository"}. Boundary audit cannot be validated.`;
+      return {
+        passed: false,
+        violations: [msg],
+        warnings: [],
+        auditedFiles: [],
+        fileViolations: {},
+      };
+    }
+    entries = parsePorcelainStatusEntries(gitStatusOutput);
+  }
   const adrPrefix = `${getGovernanceDocsRelDir(projectRoot)}/foundation/adr/`;
   const managedRuleFiles = new Set(["CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"]);
   const logFile = resolve(projectRoot, ".governance", "evidence", "agent-execution.log");
@@ -422,13 +620,6 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     let matchedAuthRecord = null;
     if (logLines.length > 0) {
       try {
-        const absTarget = resolve(projectRoot, normEntry);
-        let currentFileHash = "DELETED";
-        if (existsSync(absTarget) && !statSync(absTarget).isDirectory()) {
-          currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
-        }
-        const stagedHashes = isStaged ? getStagedFileHashes(projectRoot, normEntry, isStagedDelete) : null;
-
         let latestMatch = null;
         for (const logLine of logLines) {
           if (!logLine.includes("[SUCCESS]")) continue;
@@ -449,12 +640,32 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
         }
 
         if (latestMatch && latestMatch.sha256) {
-          const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
-          const workTreeMatches = !hasWorkTreeChange || latestMatch.sha256 === currentFileHash;
-          const stagedMatches =
-            !isStaged || Boolean(stagedHashes && stagedHashes.includes(latestMatch.sha256));
-          if (headMatches && workTreeMatches && stagedMatches) {
-            matchedAuthRecord = latestMatch;
+          if (baseRef) {
+            const headHashes = getCommitFileHashes(projectRoot, "HEAD", normEntry, isDeleted);
+            const headMatches = Boolean(
+              validRangeHeads && latestMatch.head && validRangeHeads.has(latestMatch.head),
+            );
+            const contentMatches = Boolean(headHashes && headHashes.includes(latestMatch.sha256));
+            if (headMatches && contentMatches) {
+              matchedAuthRecord = latestMatch;
+            }
+          } else {
+            const absTarget = resolve(projectRoot, normEntry);
+            let currentFileHash = "DELETED";
+            if (existsSync(absTarget) && !statSync(absTarget).isDirectory()) {
+              currentFileHash = createHash("sha256").update(readFileSync(absTarget)).digest("hex");
+            }
+            const stagedHashes = isStaged
+              ? getStagedFileHashes(projectRoot, normEntry, isStagedDelete)
+              : null;
+
+            const headMatches = currentHead === "UNBORN" || latestMatch.head === currentHead;
+            const workTreeMatches = !hasWorkTreeChange || latestMatch.sha256 === currentFileHash;
+            const stagedMatches =
+              !isStaged || Boolean(stagedHashes && stagedHashes.includes(latestMatch.sha256));
+            if (headMatches && workTreeMatches && stagedMatches) {
+              matchedAuthRecord = latestMatch;
+            }
           }
         }
       } catch {
@@ -517,14 +728,27 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
     // 4. Check Unapproved Dependency Additions on package.json modification
     if (
       contract.forbiddenActions.unapprovedDependencyAdditions &&
+      !isDeleted &&
       (filePath === "package.json" || filePath.endsWith("/package.json"))
     ) {
       try {
-        const fullPkgPath = resolve(projectRoot, filePath);
-        if (existsSync(fullPkgPath)) {
-          const pkg = JSON.parse(readFileSync(fullPkgPath, "utf8"));
+        let pkgRaw = null;
+        if (baseRef) {
+          pkgRaw = execFileSync("git", ["show", `HEAD:${normEntry}`], {
+            cwd: projectRoot,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+        } else {
+          const fullPkgPath = resolve(projectRoot, filePath);
+          if (existsSync(fullPkgPath)) {
+            pkgRaw = readFileSync(fullPkgPath, "utf8");
+          }
+        }
+        if (pkgRaw) {
+          const pkg = JSON.parse(pkgRaw);
           const currentDeps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
-          const approved = loadApprovedDependencyNames(projectRoot);
+          const approved = loadApprovedDependencyNames(projectRoot, baseRef);
           const unapproved = currentDeps.filter((d) => !approved.has(d));
           if (unapproved.length > 0) {
             recordViolation(
@@ -565,10 +789,14 @@ export function auditAgentChanges(projectRoot = process.cwd(), _options = {}) {
 
 /**
  * Reads approved dependencies from docs/standards/dependencies.md or docs/dependencies.md.
+ * When baseRef is supplied (PR range audit), reads from baseRef first so a PR cannot
+ * self-approve dependencies in the same diff.
+ *
  * @param {string} [projectRoot]
+ * @param {string|null} [baseRef]
  * @returns {Set<string>}
  */
-export function loadApprovedDependencyNames(projectRoot = process.cwd()) {
+export function loadApprovedDependencyNames(projectRoot = process.cwd(), baseRef = null) {
   const docsRel = getGovernanceDocsRelDir(projectRoot);
   const standardDepsPath = resolve(projectRoot, `${docsRel}/standards/dependencies.md`);
   const legacyDepsPath = resolve(projectRoot, `${docsRel}/dependencies.md`);
@@ -580,28 +808,41 @@ export function loadApprovedDependencyNames(projectRoot = process.cwd()) {
 
   try {
     let content = "";
-    // Root-of-trust check: if docs/standards/dependencies.md has uncommitted modifications,
-    // prevent agent from self-authorizing new dependencies! Load authoritative content from HEAD.
-    try {
-      const relPath = normalizeRelPath(depsPath.replace(resolve(projectRoot), ""));
-      const isModified =
-        execSync(`git status --porcelain -- "${relPath}"`, {
-          cwd: projectRoot,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim().length > 0;
+    const relPath = normalizeRelPath(depsPath.replace(resolve(projectRoot), ""));
 
-      if (isModified) {
-        content = execSync(`git show HEAD:"${relPath}"`, {
+    if (baseRef) {
+      try {
+        content = execFileSync("git", ["show", `${baseRef}:${relPath}`], {
           cwd: projectRoot,
           encoding: "utf8",
           stdio: ["ignore", "pipe", "ignore"],
         });
-      } else {
+      } catch {
         content = readFileSync(depsPath, "utf8");
       }
-    } catch {
-      content = readFileSync(depsPath, "utf8");
+    } else {
+      // Root-of-trust check: if docs/standards/dependencies.md has uncommitted modifications,
+      // prevent agent from self-authorizing new dependencies! Load authoritative content from HEAD.
+      try {
+        const isModified =
+          execSync(`git status --porcelain -- "${relPath}"`, {
+            cwd: projectRoot,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }).trim().length > 0;
+
+        if (isModified) {
+          content = execSync(`git show HEAD:"${relPath}"`, {
+            cwd: projectRoot,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+        } else {
+          content = readFileSync(depsPath, "utf8");
+        }
+      } catch {
+        content = readFileSync(depsPath, "utf8");
+      }
     }
 
     const names = content

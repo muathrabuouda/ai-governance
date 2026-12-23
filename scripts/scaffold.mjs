@@ -968,6 +968,11 @@ ${stackSteps}
       - name: Run AI Governance Verification Gate
         run: |
           npx github:muathrabuouda/ai-governance check
+
+      - name: Audit Pull Request Diff Against Agent Contract
+        if: github.event_name == 'pull_request'
+        run: |
+          npx github:muathrabuouda/ai-governance agent:audit --base=origin/\${{ github.base_ref }}
 `;
 
   writeFileSync(workflowPath, workflowContent, "utf8");

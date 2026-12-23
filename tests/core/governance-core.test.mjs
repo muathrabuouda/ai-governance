@@ -4682,5 +4682,109 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("agent:audit --base=<ref> catches weakened/deleted tests and edited ADRs committed with --no-verify, while allowing gateway/signed-off commits (#40)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-40-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // Bootstrap base branch with contract, an existing ADR, and an existing test
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        assert.equal(initAgentContract(tempDir), true);
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "new:adr", "Use SQLite"], { cwd: tempDir }).status,
+          0,
+        );
+        mkdirSync(join(tempDir, "test"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "test", "owner.test.js"),
+          'import assert from "node:assert/strict";\nassert.throws(() => { throw new Error("owner"); }, /owner/);\n',
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: base commit"', { cwd: tempDir });
+        const baseSha = execSync("git rev-parse HEAD", { cwd: tempDir, encoding: "utf8" }).trim();
+
+        // Case 1: Weakened existing test committed with --no-verify -> MUST FAIL range audit
+        execSync("git checkout -qb feat/weak-test", { cwd: tempDir });
+        writeFileSync(
+          join(tempDir, "test", "owner.test.js"),
+          'import assert from "node:assert/strict";\nassert.ok(true);\n',
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign --no-verify -qm "test: weaken owner assertion"', { cwd: tempDir });
+        const weakRes = spawnSync(process.execPath, [cliBin, "agent:audit", `--base=${baseSha}`], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(weakRes.status, 1, "Weakened test in PR range must fail agent:audit --base");
+        assert.match(weakRes.stdout, /test_addition_only|modify existing test/i);
+
+        // Case 2: Edited existing ADR committed with --no-verify -> MUST FAIL range audit
+        execSync(`git checkout -qb feat/edit-adr ${baseSha}`, { cwd: tempDir });
+        const adrPath = join(tempDir, "docs", "foundation", "adr", "0001-use-sqlite.md");
+        writeFileSync(adrPath, readFileSync(adrPath, "utf8") + "\nChanged decision text.\n", "utf8");
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign --no-verify -qm "docs: rewrite ADR-0001"', { cwd: tempDir });
+        const adrRes = auditAgentChanges(tempDir, { baseRef: baseSha });
+        assert.equal(adrRes.passed, false, "Edited existing ADR in PR range must fail");
+        assert.ok(adrRes.violations.some((v) => v.includes("existing ADR")));
+
+        // Case 3: Deleted existing test committed with --no-verify -> MUST FAIL range audit
+        execSync(`git checkout -qb feat/delete-test ${baseSha}`, { cwd: tempDir });
+        execSync("git rm -q test/owner.test.js", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign --no-verify -qm "test: remove owner test"', { cwd: tempDir });
+        const delRes = auditAgentChanges(tempDir, { baseRef: baseSha });
+        assert.equal(delRes.passed, false, "Deleted test in PR range must fail");
+        assert.ok(delRes.violations.some((v) => v.includes("delete test file")));
+
+        // Case 4: Gateway-recorded new file + human signed-off protected edit -> MUST PASS range audit
+        execSync(`git checkout -qb feat/valid-pr ${baseSha}`, { cwd: tempDir });
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        const execNew = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=write",
+            "--target=src/reminder.js",
+            "--",
+            "echo export const remind = 1; > src/reminder.js",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(execNew.status, 0, `governance exec failed: ${execNew.stderr}`);
+
+        const depsPath = join(tempDir, "docs", "standards", "dependencies.md");
+        writeFileSync(
+          depsPath,
+          readFileSync(depsPath, "utf8") + "\n| zod | ^3.24.0 | Validation |\n",
+          "utf8",
+        );
+        const signoff = spawnSync(
+          process.execPath,
+          [cliBin, "approve:change", "docs/standards/dependencies.md", "--actor=Muath"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(signoff.status, 0, `approve:change failed: ${signoff.stderr}`);
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "feat: add reminder and approve zod"', { cwd: tempDir });
+
+        const validRes = auditAgentChanges(tempDir, { baseRef: baseSha });
+        assert.equal(
+          validRes.passed,
+          true,
+          `Expected gateway + signed-off PR diff to pass, got: ${validRes.violations.join("; ")}`,
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

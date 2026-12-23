@@ -1001,10 +1001,17 @@ const COMMANDS = {
     },
   },
   "agent:audit": {
-    description: "Audit working tree changes against Agent Governance Contract rules and protected paths",
+    description:
+      "Audit working tree or commit range changes against Agent Governance Contract rules: governance agent:audit [--base=<ref>]",
     action: () => {
-      assertAllowedFlags("agent:audit", args);
-      const res = auditAgentChanges(process.cwd());
+      assertAllowedFlags("agent:audit", args, { prefixes: ["--base="] });
+      const baseFlag = args.find((a) => a.startsWith("--base="));
+      const baseRef = baseFlag ? baseFlag.replace("--base=", "").trim() : undefined;
+      if (baseFlag !== undefined && !baseRef) {
+        console.error("[ERROR] --base requires a non-empty Git ref (e.g. --base=origin/main)");
+        process.exit(1);
+      }
+      const res = auditAgentChanges(process.cwd(), { baseRef });
       console.log(formatAgentAuditTerminal(res));
       if (!res.passed) {
         process.exit(1);
