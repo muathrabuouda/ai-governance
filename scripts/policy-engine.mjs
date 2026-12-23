@@ -42,6 +42,7 @@ export const BUILTIN_PROFILES = {
       static_analysis: { required: true, on_missing: "fail", on_failure: "fail" },
       test_suite: { required: true, on_missing: "fail", on_failure: "fail" },
       design_system: { required: true, on_missing: "skip", on_failure: "fail" },
+      mutation: { required: true, enabled: true, on_missing: "skip", on_failure: "fail", minScore: 80 },
     },
   },
   standard: {
@@ -58,6 +59,7 @@ export const BUILTIN_PROFILES = {
       static_analysis: { required: false, on_missing: "warn", on_failure: "warn" },
       test_suite: { required: true, on_missing: "fail", on_failure: "fail" },
       design_system: { required: false, on_missing: "skip", on_failure: "warn" },
+      mutation: { required: false, enabled: true, on_missing: "skip", on_failure: "warn", minScore: 70 },
     },
   },
   lenient: {
@@ -74,6 +76,7 @@ export const BUILTIN_PROFILES = {
       static_analysis: { required: false, on_missing: "skip", on_failure: "warn" },
       test_suite: { required: false, on_missing: "skip", on_failure: "warn" },
       design_system: { required: false, on_missing: "skip", on_failure: "warn" },
+      mutation: { required: false, enabled: false, on_missing: "skip", on_failure: "warn", minScore: 60 },
     },
   },
 };
@@ -140,6 +143,14 @@ export const DEFAULT_POLICY = {
       required: false,
       on_missing: "skip",
       on_failure: "warn",
+    },
+    mutation: {
+      name: "Mutation Testing Score",
+      required: false,
+      enabled: true,
+      on_missing: "skip",
+      on_failure: "warn",
+      minScore: 70,
     },
   },
 };

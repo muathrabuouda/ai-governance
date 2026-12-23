@@ -1001,7 +1001,7 @@ Some descriptive text without any table.
         // Test file referencing criteria 1.1 and 1.2
         const testContent = `// Story 1: tests
 // Verifies criteria 1.1 and 1.2
-test("verifies criteria 1.1 and 1.2", () => {});
+test("verifies criteria 1.1 and 1.2", () => { assert.strictEqual(login("valid").ok, true); });
 `;
         writeFileSync(join(testsDir, "story1.test.ts"), testContent, "utf8");
 
@@ -1243,8 +1243,8 @@ What we protect: Actor identity tokens.
 
         // Test file with AC bindings
         const testContent = `
-test("Story 1 [AC-1.1] valid actor granted", () => {});
-test("Story 1 [AC-1.2] invalid actor denied", () => {});
+test("Story 1 [AC-1.1] valid actor granted", () => { assert.strictEqual(grant("valid"), true); });
+test("Story 1 [AC-1.2] invalid actor denied", () => { assert.strictEqual(grant("invalid"), false); });
 `;
         writeFileSync(join(testsDir, "story1.test.ts"), testContent, "utf8");
 
@@ -1756,9 +1756,9 @@ test("Story 1 [AC-1.2] invalid actor denied", () => {});
         writeFileSync(
           join(testsDir, "story-1.test.mjs"),
           `// @story 1
-test("1.1 payment succeeds", () => {});
-test("1.2 payment rejected", () => {});
-test("1.3 pdf generated", () => {});
+test("1.1 payment succeeds", () => { assert.strictEqual(pay(100).ok, true); });
+test("1.2 payment rejected", () => { assert.strictEqual(pay(-1).ok, false); });
+test("1.3 pdf generated", () => { assert.ok(renderPdf().length > 0); });
 `,
           "utf8",
         );
@@ -2372,7 +2372,7 @@ What we protect: Appointment cancellation integrity.
         writeFileSync(join(srcDir, "story-1-cancel.ts"), "// Story 1 implementation\n", "utf8");
         writeFileSync(
           join(testsDir, "story-1.test.ts"),
-          'test("Story 1 [AC-1.1] cancels booking", () => {});\n',
+          'test("Story 1 [AC-1.1] cancels booking", () => { assert.strictEqual(cancelBooking(1).status, "Cancelled"); });\n',
           "utf8",
         );
         assert.equal(approveSpec("Human Approver", {}, tempDir), true);
@@ -2515,7 +2515,7 @@ What we protect: Appointment ownership and cancellation audit log.
         writeFileSync(join(srcDir, "story-1-cancel.ts"), "// Story 1 implementation\n", "utf8");
         writeFileSync(
           join(testsDir, "story-1.test.ts"),
-          'test("Story 1 [AC-1.1] cancels booking", () => {});\n',
+          'test("Story 1 [AC-1.1] cancels booking", () => { assert.strictEqual(cancelBooking(1).status, "Cancelled"); });\n',
           "utf8",
         );
         assert.equal(approveSpec("Human Approver", {}, tempDir), true);
@@ -2615,8 +2615,8 @@ What we protect: Appointment ownership.
         writeFileSync(
           join(testsDir, "cancel.test.mjs"),
           `// @story 1
-test("1.1 cancels active", () => {});
-test("1.3 foreign returns 403", () => {});
+test("1.1 cancels active", () => { assert.strictEqual(cancel("active").ok, true); });
+test("1.3 foreign returns 403", () => { assert.strictEqual(cancel("foreign").status, 403); });
 `,
           "utf8",
         );
@@ -2634,9 +2634,9 @@ test("1.3 foreign returns 403", () => {});
         writeFileSync(
           join(testsDir, "cancel.test.mjs"),
           `// @story 1
-test("1.1 cancels active", () => {});
-test("1.2 already cancelled returns 409", () => {});
-test("1.3 foreign returns 403", () => {});
+test("1.1 cancels active", () => { assert.strictEqual(cancel("active").ok, true); });
+test("1.2 already cancelled returns 409", () => { assert.strictEqual(cancel("cancelled").status, 409); });
+test("1.3 foreign returns 403", () => { assert.strictEqual(cancel("foreign").status, 403); });
 `,
           "utf8",
         );
@@ -3152,7 +3152,7 @@ What we protect: Check integrity.
           `// @story 1
 import test from "node:test";
 import assert from "node:assert/strict";
-test("1.1 passes", () => { assert.equal(1, 1); });
+test("1.1 passes", () => { const value = 2 + 2; assert.equal(value, 4); });
 `,
           "utf8",
         );
@@ -5010,6 +5010,201 @@ What we protect: Patient appointment ownership and availability.
         const rangeAudit = auditAgentChanges(tempDir, { baseRef: baseSha });
         assert.equal(rangeAudit.passed, false, "PR range audit must flag weakened governance-gate.yml");
         assert.ok(rangeAudit.violations.some((v) => v.includes("PROTECTED PATH")));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("mutate kills 24->12 with real test, detects survivor with weak test, trace marks assert.ok(true) WEAK, approve:spec+new:threat commit cleanly, and commit-msg explains lowercase rule (#43)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-43-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // 1. Commit message rejection explicitly names the lower-case description rule
+        const msgFile = join(tempDir, "UPPER_MSG");
+        writeFileSync(msgFile, "feat(story-2): SMS reminder 24 hours before\n", "utf8");
+        const msgRes = spawnSync(process.execPath, [cliBin, "audit:git", `--message-file=${msgFile}`], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(msgRes.status, 1, "Uppercase description must be rejected");
+        assert.match(
+          msgRes.stderr,
+          /description must start with a lower-case letter or digit/i,
+          `Expected explicit lowercase rule in error, got: ${msgRes.stderr}`,
+        );
+        rmSync(msgFile, { force: true });
+
+        // 2. Bootstrap project, install agent hook, run approve:spec + new:threat 2 -> commits cleanly without manual approve:change
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        assert.equal(initAgentContract(tempDir), true);
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-mutate-test",
+              version: "1.0.0",
+              type: "module",
+              scripts: { test: "node --test tests/reminders.test.js" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-mutate-test", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: initial commit"', { cwd: tempDir });
+
+        const hooksDir = join(tempDir, ".git", "hooks");
+        mkdirSync(hooksDir, { recursive: true });
+        writeFileSync(
+          join(hooksDir, "pre-commit"),
+          `#!/usr/bin/env sh\nnode "${cliBin.replace(/\\/g, "/")}" agent:audit || exit 1\n`,
+          "utf8",
+        );
+
+        // Add Story 2 to 02-spec.md, run approve:spec and new:threat 2, then commit with hook active
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        writeFileSync(
+          specPath,
+          `# Spec\n\n### Story 2: SMS reminder\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 2.1 | Appointment booked | Reminder scheduled | Fires 24 hours before start |\n| 2.2 | Cancelled appointment | Due reminders checked | Returns empty list |\n| 2.3 | Booked 10 hours ahead | Reminder scheduled | Returns null |\n`,
+          "utf8",
+        );
+        const approveRes = spawnSync(process.execPath, [cliBin, "approve:spec", "Muath R Abu Ouda"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(approveRes.status, 0, `approve:spec failed: ${approveRes.stderr}`);
+
+        const threatRes = spawnSync(process.execPath, [cliBin, "new:threat", "2", "SMS reminder"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(threatRes.status, 0, `new:threat failed: ${threatRes.stderr}`);
+
+        execSync("git add -A", { cwd: tempDir });
+        const specCommit = spawnSync(
+          "git",
+          ["commit", "--no-gpg-sign", "-m", "docs(story-2): approve spec and threat model"],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(
+          specCommit.status,
+          0,
+          `approve:spec + new:threat commit must pass with agent hook, got: ${specCommit.stderr}`,
+        );
+
+        // 3. Create Story 2 source with 24-hour constant and WEAK tests (including assert.ok(true))
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        const reminderSrc = `// @story 2
+export function reminderAt(appt, now) {
+  const leadHours = 24;
+  const triggerAt = appt.start - leadHours * 3600000;
+  if (triggerAt <= now) return null;
+  return triggerAt;
+}
+`;
+        const reminderPath = join(tempDir, "src", "reminders.js");
+        writeFileSync(reminderPath, reminderSrc, "utf8");
+
+        const weakTestSrc = `// @story 2
+import test from "node:test";
+import assert from "node:assert/strict";
+import { reminderAt } from "../src/reminders.js";
+
+test("2.1 sets the reminder 24 hours before", () => {
+  assert.ok(reminderAt({ start: 48 * 3600000 }, 0));
+});
+test("2.2 sends no reminder for a cancelled appointment", () => {
+  assert.ok(true);
+});
+test("2.3 sets no reminder when booked 10 hours ahead", () => {
+  assert.ok(true);
+});
+`;
+        writeFileSync(join(tempDir, "tests", "reminders.test.js"), weakTestSrc, "utf8");
+
+        // trace marks 2.2 and 2.3 (assert.ok(true)) as WEAK, not BOUND/VERIFIED
+        const weakMatrix = buildTraceabilityMatrix(tempDir, {
+          testResults: [
+            { name: "2.1 sets the reminder 24 hours before", status: "passed" },
+            { name: "2.2 sends no reminder for a cancelled appointment", status: "passed" },
+            { name: "2.3 sets no reminder when booked 10 hours ahead", status: "passed" },
+          ],
+        });
+        assert.deepEqual(weakMatrix["2"].criteriaTraceability.weakCriteria, ["2.2", "2.3"]);
+        assert.equal(weakMatrix["2"].criteriaTraceability.criteriaLifecycle["2.3"].stage, "WEAK");
+        assert.notEqual(weakMatrix["2"].status, "VERIFIED");
+
+        const weakTraceOut = formatTraceabilityTerminal(weakMatrix, "2");
+        assert.match(weakTraceOut, /\[WEAK\] 2\.2, 2\.3/);
+
+        // mutate with weak tests: 24 -> 12 mutant SURVIVES and working tree is untouched
+        const weakMutRes = spawnSync(process.execPath, [cliBin, "mutate", "2"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(weakMutRes.status, 0, `mutate failed: ${weakMutRes.stderr}`);
+        assert.match(weakMutRes.stdout, /\[SURVIVED\].*24 -> 12/);
+        assert.equal(readFileSync(reminderPath, "utf8"), reminderSrc, "Working tree must remain unmodified");
+
+        const weakMutJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "evidence", "mutation.json"), "utf8"),
+        );
+        assert.ok(
+          weakMutJson.survivors.some((s) => s.before === "24" && s.after === "12"),
+          "24 -> 12 mutant must be recorded as survived with weak tests",
+        );
+
+        // 4. Replace with real asserting tests: 24 -> 12 mutant is KILLED and working tree stays untouched
+        const strongTestSrc = `// @story 2
+import test from "node:test";
+import assert from "node:assert/strict";
+import { reminderAt } from "../src/reminders.js";
+
+test("2.1 sets the reminder 24 hours before", () => {
+  assert.strictEqual(reminderAt({ start: 48 * 3600000 }, 0), 24 * 3600000);
+});
+test("2.2 exact boundary returns null", () => {
+  assert.strictEqual(reminderAt({ start: 24 * 3600000 }, 0), null);
+});
+test("2.3 sets no reminder when booked 10 hours ahead", () => {
+  assert.strictEqual(reminderAt({ start: 10 * 3600000 }, 0), null);
+});
+`;
+        writeFileSync(join(tempDir, "tests", "reminders.test.js"), strongTestSrc, "utf8");
+
+        const strongMutRes = spawnSync(process.execPath, [cliBin, "mutate", "2"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(strongMutRes.status, 0, `strong mutate failed: ${strongMutRes.stderr}`);
+        assert.equal(readFileSync(reminderPath, "utf8"), reminderSrc, "Working tree must remain unmodified");
+
+        const strongMutJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "evidence", "mutation.json"), "utf8"),
+        );
+        assert.equal(
+          strongMutJson.survivors.some((s) => s.before === "24" && s.after === "12"),
+          false,
+          "24 -> 12 mutant must be killed by real assertion test",
+        );
+        assert.ok(strongMutJson.killed > 0);
+
+        // trace now displays the mutation score for Story 2
+        const strongMatrix = buildTraceabilityMatrix(tempDir);
+        const strongTraceOut = formatTraceabilityTerminal(strongMatrix, "2");
+        assert.match(strongTraceOut, /Mutation Score:\s+\d+%/);
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

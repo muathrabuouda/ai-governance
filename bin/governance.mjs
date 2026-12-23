@@ -76,6 +76,11 @@ import {
   getAllGitTags,
   parseUgaritVersion,
 } from "../scripts/tag-manager.mjs";
+import {
+  runMutationTesting,
+  formatMutationTerminal,
+  loadLatestMutationReport,
+} from "../scripts/mutation-engine.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -843,6 +848,59 @@ const COMMANDS = {
         }
       }
 
+      // 10e. Evaluate Mutation Testing policy gate (when enabled and mutation.json is present or required)
+      const mutGateCfg = policy.gates?.mutation;
+      if (mutGateCfg && mutGateCfg.enabled !== false) {
+        const minScore = typeof mutGateCfg.minScore === "number" ? mutGateCfg.minScore : 70;
+        const mutReport = loadLatestMutationReport(process.cwd());
+        if (mutReport && mutReport.ok && mutReport.total > 0) {
+          const scorePassed = mutReport.score >= minScore;
+          const gMut = evaluateGate(
+            "mutation",
+            {
+              status: scorePassed ? GateStatus.PASSED : GateStatus.FAILED,
+              message: scorePassed
+                ? `Mutation score ${mutReport.score}% (${mutReport.killed}/${mutReport.total} killed) meets threshold ${minScore}%`
+                : `Mutation score ${mutReport.score}% (${mutReport.killed}/${mutReport.total} killed, ${mutReport.survived} survived) is below minimum threshold ${minScore}%`,
+            },
+            policy,
+          );
+          if (!scorePassed) {
+            const logFn = gMut.blocking ? console.error : console.warn;
+            logFn(`   [${gMut.blocking ? "FAIL" : "WARN"}] Mutation Testing: ${gMut.message}`);
+            if (gMut.blocking) failed = true;
+          }
+          gateResults.push({
+            key: "mutation",
+            name: mutGateCfg.name || "Mutation Testing Score",
+            required: Boolean(mutGateCfg.required),
+            ...gMut,
+            findings: scorePassed
+              ? []
+              : (mutReport.survivors || []).map(
+                  (s) => `${s.file}:${s.line} — ${s.description} (${s.before} -> ${s.after})`,
+                ),
+          });
+        } else if (mutGateCfg.on_missing === "fail" || mutGateCfg.on_missing === "warn") {
+          const gMutMissing = evaluateGate(
+            "mutation",
+            {
+              status: GateStatus.NOT_CONFIGURED,
+              message:
+                "No mutation report found (.governance/evidence/mutation.json). Run 'governance mutate'.",
+            },
+            policy,
+          );
+          if (gMutMissing.blocking) failed = true;
+          gateResults.push({
+            key: "mutation",
+            name: mutGateCfg.name || "Mutation Testing Score",
+            required: Boolean(mutGateCfg.required),
+            ...gMutMissing,
+          });
+        }
+      }
+
       const verdict = generateVerdict({ gateResults, policy, stacks, startTime }, process.cwd());
 
       console.log(`\n================================================================`);
@@ -1028,6 +1086,25 @@ const COMMANDS = {
       const storyFilter = args[0];
       const matrix = buildTraceabilityMatrix(process.cwd());
       console.log(formatTraceabilityTerminal(matrix, storyFilter));
+    },
+  },
+  mutate: {
+    description:
+      "Run mutation testing in an isolated copy of the workspace: governance mutate [story] [--max=<n>]",
+    action: () => {
+      assertAllowedFlags("mutate", args, { prefixes: ["--max="] });
+      const maxArg = args.find((a) => a.startsWith("--max="));
+      const maxMutantsPerFile = maxArg ? Number(maxArg.replace("--max=", "").trim()) : undefined;
+      const positional = args.filter((a) => !a.startsWith("-"));
+      const storyFilter = positional[0];
+      const report = runMutationTesting(process.cwd(), {
+        story: storyFilter,
+        maxMutantsPerFile: Number.isFinite(maxMutantsPerFile) ? maxMutantsPerFile : undefined,
+      });
+      console.log(formatMutationTerminal(report));
+      if (!report.ok) {
+        process.exit(1);
+      }
     },
   },
   "approve:change": {
@@ -1341,7 +1418,9 @@ const COMMANDS = {
       if (existsSync(demoScript)) {
         runScript("golden-project/scripts/mutate.mjs");
       } else {
-        console.log("Mutation demo is available in the source repository.");
+        console.log(
+          "To run mutation testing on your own project, run: governance mutate [story]\nFor the bundled golden-project demo, clone https://github.com/muathrabuouda/ai-governance and run: node golden-project/scripts/mutate.mjs",
+        );
       }
     },
   },
@@ -1444,6 +1523,7 @@ ${Object.entries(COMMANDS)
       "evidence:verify",
       "approvers:add",
       "trace",
+      "mutate",
       "audit:git",
       "audit:design",
       "secrets",

@@ -53,9 +53,29 @@ export function validateCommitMessage(message) {
   }
 
   if (!COMMIT_REGEX.test(subject)) {
-    errors.push(
-      `Subject does not match Conventional Commits format "<type>(<scope>): <description>". Allowed types: ${CONVENTIONAL_TYPES.join(", ")}`,
-    );
+    const headerMatch = subject.match(/^([A-Za-z]+)(?:\(([^)]*)\))?:\s*(.*)$/);
+    if (headerMatch) {
+      const [, rawType, rawScope, rawDesc] = headerMatch;
+      if (!CONVENTIONAL_TYPES.includes(rawType)) {
+        errors.push(`Unknown commit type "${rawType}". Allowed types: ${CONVENTIONAL_TYPES.join(", ")}.`);
+      }
+      if (rawScope !== undefined && !/^[a-z0-9_-]+$/.test(rawScope)) {
+        errors.push(
+          `Scope "(${rawScope})" must use only lower-case letters, digits, hyphens, or underscores.`,
+        );
+      }
+      if (!rawDesc) {
+        errors.push("Commit description cannot be empty.");
+      } else if (!/^[a-z0-9]/.test(rawDesc)) {
+        errors.push("Description must start with a lower-case letter or digit.");
+      }
+    }
+
+    if (errors.length === 0) {
+      errors.push(
+        `Subject does not match Conventional Commits format "<type>(<scope>): <description>". Allowed types: ${CONVENTIONAL_TYPES.join(", ")}`,
+      );
+    }
   }
 
   return {

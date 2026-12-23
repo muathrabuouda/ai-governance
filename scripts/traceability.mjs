@@ -21,11 +21,154 @@ import { getEvidenceDir } from "./verdict-engine.mjs";
 export const CriteriaLifecycle = {
   PENDING: "PENDING",
   REFERENCED: "REFERENCED",
+  WEAK: "WEAK",
   BOUND: "BOUND",
   TESTED: "TESTED",
   PASSED: "PASSED",
   FAILED: "FAILED",
 };
+
+/**
+ * Extracts the callback body of a test/it block whose title matches a criterion token,
+ * then evaluates whether the test contains at least one non-tautological assertion.
+ *
+ * @param {string} content - Full test file source
+ * @param {string} criterionToken - Escaped regex fragment for the criterion ID
+ * @returns {{ matched: boolean, weak: boolean, reason: string|null }}
+ */
+export function analyzeCriterionTestBinding(content, criterionToken) {
+  const callRegex = new RegExp(`(?:test|it)\\s*\\(\\s*(['"\`])([\\s\\S]*?)\\1\\s*,`, "gi");
+  const idRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
+
+  let matchedAny = false;
+  let weakReason = null;
+
+  let m;
+  while ((m = callRegex.exec(content)) !== null) {
+    const title = m[2];
+    if (!idRegex.test(title)) continue;
+    matchedAny = true;
+
+    // Locate the callback header after the comma and extract its body
+    const afterCommaIdx = m.index + m[0].length;
+    const afterComma = content.slice(afterCommaIdx);
+    const fnHeaderMatch = afterComma.match(
+      /^\s*(?:async\s+)?(?:function(?:\s+[A-Za-z0-9_$]*)?\s*\([^)]*\)|\([^)]*\)\s*=>|[A-Za-z0-9_$]+\s*=>)\s*/,
+    );
+    const bodyStartIdx = fnHeaderMatch ? afterCommaIdx + fnHeaderMatch[0].length : afterCommaIdx;
+
+    if (content[bodyStartIdx] !== "{") {
+      // Single-expression arrow test without braces: inspect up to newline or closing call
+      const exprSnippet = content.slice(bodyStartIdx, bodyStartIdx + 240).split(/\r?\n/)[0];
+      const weakness = isBodyWeak(exprSnippet);
+      if (weakness) {
+        weakReason = weakness;
+        continue;
+      }
+      return { matched: true, weak: false, reason: null };
+    }
+
+    const braceStart = bodyStartIdx;
+
+    // Balanced brace extraction for the test callback body
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let inTemplate = false;
+    let endIdx = -1;
+    for (let i = braceStart; i < content.length; i++) {
+      const ch = content[i];
+      const prev = i > 0 ? content[i - 1] : "";
+      if (inSingle) {
+        if (ch === "'" && prev !== "\\") inSingle = false;
+        continue;
+      }
+      if (inDouble) {
+        if (ch === '"' && prev !== "\\") inDouble = false;
+        continue;
+      }
+      if (inTemplate) {
+        if (ch === "`" && prev !== "\\") inTemplate = false;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+      } else if (ch === '"') {
+        inDouble = true;
+      } else if (ch === "`") {
+        inTemplate = true;
+      } else if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (endIdx === -1) {
+      return { matched: true, weak: false, reason: null };
+    }
+
+    const body = content.slice(braceStart + 1, endIdx);
+    const weakness = isBodyWeak(body);
+    if (!weakness) {
+      return { matched: true, weak: false, reason: null };
+    }
+    weakReason = weakness;
+  }
+
+  if (!matchedAny) {
+    return { matched: false, weak: false, reason: null };
+  }
+  return { matched: true, weak: true, reason: weakReason || "tautological or missing assertion" };
+}
+
+/**
+ * Inspects a test callback body for missing or purely tautological assertions.
+ * Returns a string reason if weak, or null if at least one real assertion exists.
+ *
+ * @param {string} rawBody
+ * @returns {string|null}
+ */
+function isBodyWeak(rawBody) {
+  const stripped = rawBody
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\r\n]*/g, "")
+    .trim();
+
+  const assertionRegex =
+    /\b(?:assert(?:\.[a-zA-Z]+)?|expect|assertEquals|assertTrue|assertFalse|assertThrows|assertNotNull|should)\s*\(|\bpytest\.raises\b/g;
+  const statements = stripped
+    .split(/[;\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const assertionLines = statements.filter((s) => {
+    assertionRegex.lastIndex = 0;
+    return assertionRegex.test(s);
+  });
+
+  if (assertionLines.length === 0) {
+    return "no assertions in test body";
+  }
+
+  const tautologyPatterns = [
+    /^assert(?:\.ok)?\s*\(\s*(?:true|1|['"`][^'"`]+['"`])\s*\)$/,
+    /^assert\.(?:strictEqual|equal|deepEqual|deepStrictEqual)\s*\(\s*(true\s*,\s*true|false\s*,\s*false|1\s*,\s*1|0\s*,\s*0)\s*\)$/,
+    /^expect\s*\(\s*(?:true|1)\s*\)\.(?:toBe\s*\(\s*(?:true|1)\s*\)|toBeTruthy\s*\(\s*\))$/,
+    /^expect\s*\(\s*false\s*\)\.(?:toBe\s*\(\s*false\s*\)|toBeFalsy\s*\(\s*\))$/,
+    /^assertTrue\s*\(\s*true\s*\)$/,
+  ];
+
+  const hasRealAssertion = assertionLines.some(
+    (line) => !tautologyPatterns.some((re) => re.test(line.replace(/\s+/g, " ").trim())),
+  );
+
+  return hasRealAssertion ? null : "tautological assertion";
+}
 
 /**
  * Parses test run reports into a normalized list of test executions.
@@ -434,6 +577,16 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
 
   const testExecutions = options.testResults || loadExecutionTestReport(projectRoot, options.testResultsPath);
 
+  let mutationReport = null;
+  try {
+    const mutPath = resolve(getEvidenceDir(projectRoot), "mutation.json");
+    if (existsSync(mutPath)) {
+      mutationReport = JSON.parse(readFileSync(mutPath, "utf8"));
+    }
+  } catch {
+    mutationReport = null;
+  }
+
   // Collect all story numbers from spec, state, and deprecated
   const allStoryNums = new Set([
     ...Object.keys(blocks),
@@ -501,6 +654,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const criteriaIds = parseStoryCriteriaIds(criteriaTableText);
 
     const referencedCriteria = [];
+    const weakCriteria = [];
     const boundCriteria = [];
     const testedCriteria = [];
     const passedCriteria = [];
@@ -524,11 +678,23 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
 
         let hasMention = false;
         let hasBinding = false;
+        let hasWeakBinding = false;
+        let weakReason = null;
 
         for (const testRelPath of tests) {
           try {
             const content = readFileSync(resolve(projectRoot, testRelPath), "utf8");
-            if (testBindingRegex.test(content) || tagRegex.test(content)) {
+            const analysis = analyzeCriterionTestBinding(content, criterionToken);
+            if (analysis.matched) {
+              hasMention = true;
+              if (analysis.weak) {
+                hasWeakBinding = true;
+                weakReason = analysis.reason;
+              } else {
+                hasBinding = true;
+                break;
+              }
+            } else if (testBindingRegex.test(content) || tagRegex.test(content)) {
               hasBinding = true;
               hasMention = true;
               break;
@@ -550,10 +716,13 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
         if (hasBinding) {
           boundCriteria.push(cId);
           stage = CriteriaLifecycle.BOUND;
+        } else if (hasWeakBinding) {
+          weakCriteria.push(cId);
+          stage = CriteriaLifecycle.WEAK;
         }
 
-        // Live test execution report inspection
-        if (testExecutions.length > 0) {
+        // Live test execution report inspection (weak/tautological bindings cannot be promoted to PASSED)
+        if (testExecutions.length > 0 && !(hasWeakBinding && !hasBinding)) {
           const runRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
           const executed = testExecutions.find((t) => runRegex.test(t.name));
           if (executed) {
@@ -575,6 +744,8 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
           id: cId,
           stage,
           bound: hasBinding,
+          weak: hasWeakBinding && !hasBinding,
+          weakReason: hasWeakBinding && !hasBinding ? weakReason : null,
           referenced: hasMention,
           matchedTest,
         };
@@ -646,6 +817,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
     const traceabilityDetails = {
       totalCriteria: criteriaCount,
       referencedCriteria,
+      weakCriteria,
       boundCriteria,
       testedCriteria,
       passedCriteria,
@@ -679,6 +851,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
       implementations,
       tests,
       criteriaHash: state.storyHashes[storyNum] || null,
+      mutation: mutationReport?.stories?.[storyNum] || null,
       criteriaTraceability: traceabilityDetails,
       semanticVerification: traceabilityDetails,
     };
@@ -755,11 +928,22 @@ export function formatTraceabilityTerminal(matrix, filterStory) {
           `  - Semantic Test Bindings:      ${trace.boundCoveragePercent}% (${trace.boundCriteria.length}/${trace.totalCriteria} criteria bound to test cases)`,
         );
       }
+      if (trace.weakCriteria && trace.weakCriteria.length > 0) {
+        lines.push(
+          `  - Weak Test Bindings:          [WEAK] ${trace.weakCriteria.join(", ")} (no real assertion or tautology)`,
+        );
+      }
       if (trace.passedCriteria && trace.passedCriteria.length > 0) {
         lines.push(
           `  - Execution Proof Lifecycle:   ${trace.lifecycleCoveragePercent}% (${trace.passedCriteria.length}/${trace.totalCriteria} PASSED in live test run)`,
         );
       }
+    }
+
+    if (item.mutation) {
+      lines.push(
+        `  - Mutation Score:              ${item.mutation.score}% (${item.mutation.killed}/${item.mutation.total} mutants killed, ${item.mutation.survived} survived)`,
+      );
     }
 
     if (item.isDeprecated) {

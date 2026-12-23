@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getGovernanceDocsRelDir, parseAdrStatus } from "./scaffold.mjs";
+import { approveProtectedChange } from "./gateway.mjs";
 
 /**
  * Returns path to .governance state directory in target project.
@@ -937,6 +938,23 @@ export function approveSpec(approver = "Engineer", options = {}, projectRoot = p
   }
 
   saveGovernanceState(state, projectRoot);
+
+  // Record explicit human sign-off for state.json and the locked 02-spec.md so pre-commit
+  // agent:audit accepts the commit immediately without requiring manual approve:change calls.
+  const signoffActor = String(resolvedAuthor || "Engineer").trim() || "Engineer";
+  const specRelPath = `${getGovernanceDocsRelDir(projectRoot)}/foundation/02-spec.md`;
+  approveProtectedChange(
+    ".governance/state.json",
+    { actor: signoffActor, reason: "Specification approved via governance approve:spec" },
+    projectRoot,
+  );
+  if (existsSync(resolve(projectRoot, specRelPath))) {
+    approveProtectedChange(
+      specRelPath,
+      { actor: signoffActor, reason: "Specification locked via governance approve:spec" },
+      projectRoot,
+    );
+  }
 
   console.log(`[PASS] Specification locked and approved by "${resolvedAuthor}"`);
   if (gitMeta.isGit && gitMeta.commitSha !== "0000000000000000000000000000000000000000") {
