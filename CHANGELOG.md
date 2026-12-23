@@ -5,6 +5,18 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.32](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.32) - 2026-12-24
+
+### Added
+
+- Added user-project mutation testing engine (`scripts/mutation-engine.mjs`, `governance mutate [story] [--max=<n>]`) executing deterministic mutants (boundary flips, numeric constant changes such as `24 -> 12`, boolean/condition negations, and return drops) in an isolated temporary workspace copy without modifying the working tree, writing `.governance/evidence/mutation.json`, and integrating a `mutation` policy gate (`lenient` off, `standard` warn at 70%, `strict` fail at 80%) (#43).
+
+### Fixed
+
+- Added weak/tautological test assertion detection (`CriteriaLifecycle.WEAK`) in `scripts/traceability.mjs` so tests with no assertions or tautologies (`assert.ok(true)`, `expect(true).toBe(true)`, etc.) are marked `WEAK` rather than `BOUND`/`VERIFIED`, and displayed per-story mutation scores in `governance trace` (#43).
+- Recorded explicit human sign-off entries in `approveSpec()` for `.governance/state.json` and `docs/foundation/02-spec.md` so commits after `approve:spec` and `new:threat` succeed immediately with agent hooks installed (#43).
+- Improved `validateCommitMessage()` in `scripts/audit-git.mjs` to emit specific diagnostics including `"Description must start with a lower-case letter or digit."` when a commit subject starts with an uppercase letter (#43).
+
 ## [v1.02.31](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.31) - 2026-12-23
 
 ### Fixed
