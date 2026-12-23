@@ -5,6 +5,12 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.31](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.31) - 2026-12-23
+
+### Fixed
+
+- Added `.github/workflows/governance-gate.yml` to `DEFAULT_AGENT_CONTRACT.protectedPaths`, recorded `governance install:ci` writes in `agent-execution.log` (`actor=governance:install:ci`) so humans can commit fresh CI workflows with agent hooks installed, and added a blocking `CI Gate Integrity` check in `governance check` to fail when the merge gate loses its version pin, `--fail-on-review`, or the PR `agent:audit --base` step (#42).
+
 ## [v1.02.30](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.30) - 2026-12-23
 
 ### Fixed
