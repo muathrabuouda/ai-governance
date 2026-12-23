@@ -4886,5 +4886,133 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("install:ci records its write for hook commits, gateway protects governance-gate.yml, and check enforces CI Gate Integrity (#42)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-42-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+
+        // Bootstrap clean project with package.json, contract, and initial commit
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        assert.equal(initAgentContract(tempDir), true);
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-ci-integrity",
+              version: "1.0.0",
+              scripts: { test: "node -e \"console.log('1 passed')\"" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-ci-integrity", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: initial commit"', { cwd: tempDir });
+
+        // Install pre-commit agent hook wired directly to local CLI
+        const hooksDir = join(tempDir, ".git", "hooks");
+        mkdirSync(hooksDir, { recursive: true });
+        writeFileSync(
+          join(hooksDir, "pre-commit"),
+          `#!/usr/bin/env sh\nnode "${cliBin.replace(/\\/g, "/")}" agent:audit || exit 1\n`,
+          "utf8",
+        );
+
+        // 1. install:ci records its own write -> git add -A && git commit succeeds with hook installed
+        const ciInstall = spawnSync(process.execPath, [cliBin, "install:ci"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(ciInstall.status, 0, `install:ci failed: ${ciInstall.stderr}`);
+        execSync("git add -A", { cwd: tempDir });
+        const ciCommit = spawnSync(
+          "git",
+          ["commit", "--no-gpg-sign", "-m", "ci: add governance merge gate"],
+          {
+            cwd: tempDir,
+            encoding: "utf8",
+          },
+        );
+        assert.equal(
+          ciCommit.status,
+          0,
+          `Expected install:ci commit to pass with agent hook, got: ${ciCommit.stderr}`,
+        );
+        const baseSha = execSync("git rev-parse HEAD", { cwd: tempDir, encoding: "utf8" }).trim();
+
+        // 2. Gateway denies writing/overwriting .github/workflows/governance-gate.yml
+        const workflowRel = ".github/workflows/governance-gate.yml";
+        const workflowAbs = join(tempDir, workflowRel);
+        const originalYaml = readFileSync(workflowAbs, "utf8");
+        const weakCopyPath = join(tempDir, "weakci.yml");
+        writeFileSync(weakCopyPath, originalYaml.replace(" check --fail-on-review", " check"), "utf8");
+
+        const execRes = spawnSync(process.execPath, [cliBin, "exec", "--", `cp weakci.yml ${workflowRel}`], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(execRes.status, 1, "Gateway must deny overwriting governance-gate.yml");
+        assert.match(execRes.stderr + execRes.stdout, /protected|GATEWAY DENIED|BLOCKED/i);
+        rmSync(weakCopyPath, { force: true });
+
+        // 3. Direct edit is caught by agent:audit and check fails CI Gate Integrity on each tampering vector
+        // 3a. Losing --fail-on-review
+        writeFileSync(workflowAbs, originalYaml.replace(" check --fail-on-review", " check"), "utf8");
+        const directAudit = auditAgentChanges(tempDir);
+        assert.equal(directAudit.passed, false, "Direct edit to governance-gate.yml must fail agent:audit");
+        assert.ok(directAudit.violations.some((v) => v.includes("PROTECTED PATH")));
+
+        const lostFlagCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(lostFlagCheck.status, 1, "check must fail when --fail-on-review is dropped");
+        assert.match(lostFlagCheck.stderr, /CI Gate Integrity:.*check --fail-on-review/);
+
+        // 3b. Losing the version pin
+        writeFileSync(
+          workflowAbs,
+          originalYaml.replace(
+            /github:muathrabuouda\/ai-governance#[^\s]+/g,
+            "github:muathrabuouda/ai-governance",
+          ),
+          "utf8",
+        );
+        const lostPinCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(lostPinCheck.status, 1, "check must fail when version pin is removed");
+        assert.match(lostPinCheck.stderr, /CI Gate Integrity:/);
+
+        // 3c. Losing the PR diff audit step + committed with --no-verify -> caught by both check and agent:audit --base
+        writeFileSync(workflowAbs, originalYaml.split("      - name: Audit Pull Request Diff")[0], "utf8");
+        const lostPrAuditCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(lostPrAuditCheck.status, 1, "check must fail when PR diff audit step is removed");
+        assert.match(lostPrAuditCheck.stderr, /CI Gate Integrity:.*agent:audit --base/);
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign --no-verify -qm "ci: weaken gate"', { cwd: tempDir });
+        const rangeAudit = auditAgentChanges(tempDir, { baseRef: baseSha });
+        assert.equal(rangeAudit.passed, false, "PR range audit must flag weakened governance-gate.yml");
+        assert.ok(rangeAudit.violations.some((v) => v.includes("PROTECTED PATH")));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

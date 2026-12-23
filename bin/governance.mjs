@@ -22,6 +22,7 @@ import {
   addThreatModel,
   generateAgentRules,
   verifyAgentRulesIntegrity,
+  verifyCiGateIntegrity,
   auditCiWorkflowPinning,
   installGitHooks,
   installCiWorkflow,
@@ -797,7 +798,26 @@ const COMMANDS = {
         failed = true;
       }
 
-      // 10c. Audit CI workflow files for unpinned github: package specs
+      // 10c. Verify CI merge gate workflow integrity (.github/workflows/governance-gate.yml)
+      const ciGateIntegrity = verifyCiGateIntegrity(process.cwd());
+      if (!ciGateIntegrity.ok) {
+        for (const v of ciGateIntegrity.violations) {
+          console.error(`   [FAIL] CI Gate Integrity: ${v}`);
+        }
+        gateResults.push({
+          key: "ci_gate_integrity",
+          name: "CI Gate Integrity",
+          required: true,
+          status: GateStatus.FAILED,
+          passed: false,
+          blocking: true,
+          message: `${ciGateIntegrity.violations.length} CI merge gate integrity violation(s) detected`,
+          findings: ciGateIntegrity.violations,
+        });
+        failed = true;
+      }
+
+      // 10d. Audit CI workflow files for unpinned github: package specs
       const ciPinAudit = auditCiWorkflowPinning(process.cwd());
       if (!ciPinAudit.ok) {
         const isStrictProfile = policy.profile === "strict" || Boolean(policy.fail_on_warning);

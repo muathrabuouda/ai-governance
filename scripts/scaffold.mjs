@@ -912,6 +912,69 @@ export function auditCiWorkflowPinning(projectRoot = process.cwd()) {
 }
 
 /**
+ * Verifies that `.github/workflows/governance-gate.yml` (when present) has not been weakened:
+ * requires a non-floating pinned `github:muathrabuouda/ai-governance#<tag|sha>` spec running
+ * `check --fail-on-review` and a pinned `agent:audit --base=` step for pull requests.
+ *
+ * @param {string} [projectRoot]
+ * @returns {{ ok: boolean, violations: string[], checkedFile: string|null }}
+ */
+export function verifyCiGateIntegrity(projectRoot = process.cwd()) {
+  const relPath = ".github/workflows/governance-gate.yml";
+  const absPath = resolve(projectRoot, relPath);
+  if (!existsSync(absPath)) {
+    return { ok: true, violations: [], checkedFile: null };
+  }
+
+  let content = "";
+  try {
+    content = readFileSync(absPath, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      violations: [`${relPath}: unable to read CI merge gate workflow (${err.message}).`],
+      checkedFile: relPath,
+    };
+  }
+
+  const floatingRefs = new Set(["main", "master", "develop", "head"]);
+  const activeLines = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+
+  const isPinnedSpec = (line) => {
+    const m = line.match(/\bgithub:muathrabuouda\/ai-governance#([^\s"'`]+)/);
+    return Boolean(m && m[1] && !floatingRefs.has(m[1].toLowerCase()));
+  };
+
+  const hasPinnedFailOnReviewCheck = activeLines.some(
+    (line) => isPinnedSpec(line) && /\bcheck\b/.test(line) && /--fail-on-review\b/.test(line),
+  );
+  const hasPinnedPrDiffAudit = activeLines.some(
+    (line) => isPinnedSpec(line) && /\bagent:audit\b/.test(line) && /--base=/.test(line),
+  );
+
+  const violations = [];
+  if (!hasPinnedFailOnReviewCheck) {
+    violations.push(
+      `${relPath}: missing pinned "check --fail-on-review" merge gate step (expected github:muathrabuouda/ai-governance#<tag> check --fail-on-review). Run "governance install:ci --force" to restore.`,
+    );
+  }
+  if (!hasPinnedPrDiffAudit) {
+    violations.push(
+      `${relPath}: missing pinned PR diff audit step (expected github:muathrabuouda/ai-governance#<tag> agent:audit --base=...). Run "governance install:ci --force" to restore.`,
+    );
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    checkedFile: relPath,
+  };
+}
+
+/**
  * Generates an automated GitHub Actions CI/CD governance gate workflow in .github/workflows/governance-gate.yml.
  * Installs target stack dependencies (PHP Composer, Node npm, Gradle) before executing the verification gate.
  * @param {string} [projectRoot]
@@ -1062,6 +1125,7 @@ ${stackSteps}
 `;
 
   writeFileSync(workflowPath, workflowContent, "utf8");
+  recordGovernanceWrite(workflowPath, "install:ci", projectRoot);
   console.log(`\n[PASS] Governance CI workflow installed at .github/workflows/governance-gate.yml`);
   console.log(`[INFO] Enforce via GitHub repository settings:`);
   console.log(`       Settings -> Branches -> Add rule (or Rulesets)`);

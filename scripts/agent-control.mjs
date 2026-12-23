@@ -33,6 +33,7 @@ export const DEFAULT_AGENT_CONTRACT = {
     "CLAUDE.md",
     ".cursorrules",
     ".github/copilot-instructions.md",
+    ".github/workflows/governance-gate.yml",
     "LICENSE",
     "LICENSE.md",
   ],
@@ -682,10 +683,15 @@ export function auditAgentChanges(projectRoot = process.cwd(), options = {}) {
     const hasGovernanceRulesAuth = Boolean(
       matchedAuthRecord && matchedAuthRecord.actor === "governance:rules" && managedRuleFiles.has(normEntry),
     );
+    const hasGovernanceCiAuth = Boolean(
+      matchedAuthRecord &&
+        matchedAuthRecord.actor === "governance:install:ci" &&
+        normEntry === ".github/workflows/governance-gate.yml",
+    );
 
     // 1. Check Protected Paths Violation
     const protectedMatch = isPathProtected(filePath, contract.protectedPaths);
-    if (protectedMatch && !hasHumanSignoff && !isNewAdr && !hasGovernanceRulesAuth) {
+    if (protectedMatch && !hasHumanSignoff && !isNewAdr && !hasGovernanceRulesAuth && !hasGovernanceCiAuth) {
       recordViolation(
         filePath,
         `[PROTECTED PATH] Agent attempted to modify protected file "${filePath}" (matches protected rule: "${protectedMatch}"). Human sign-off required. Run "governance approve:change ${filePath} --actor=<name>" to approve this exact change.`,
