@@ -5,6 +5,13 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.33](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.33) - 2026-12-24
+
+### Fixed
+
+- Enforced `auditActiveStoryCriteriaVerification()` across all approved, non-deprecated stories with code or test artifacts regardless of whether they are listed in `docs/lifecycle/progress.md`, and surfaced explicit `WEAK` diagnostics (e.g. `2.3 is WEAK (tautological assertion)`) in `Criteria Traceability` failures (#44).
+- Updated `approveSpec()` to automatically register newly approved stories in `docs/lifecycle/progress.md` when missing and record human sign-off for `progress.md` so commits pass with agent hooks installed (#44).
+
 ## [v1.02.32](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.32) - 2026-12-24
 
 ### Added
