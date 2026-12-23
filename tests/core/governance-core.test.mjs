@@ -4786,5 +4786,105 @@ What we protect: Patient appointment ownership and availability.
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("install:ci pins governance CLI to running version, fails merge gate on REQUIRES_REVIEW, and check warns on unpinned github: specs (#41)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-41-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8"));
+        const [, maj, min, pat] = String(pkg.version).match(/^(\d+)\.(\d+)\.(\d+)$/);
+        const expectedTag = `v${Number(maj)}.${String(Number(min)).padStart(2, "0")}.${String(Number(pat)).padStart(2, "0")}`;
+        const expectedSpec = `github:muathrabuouda/ai-governance#${expectedTag}`;
+
+        // 1. Bootstrap project with package.json, passing test, and an unfilled ADR (causes REQUIRES_REVIEW)
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-ci-test",
+              version: "1.0.0",
+              scripts: { test: "node -e \"console.log('1 passed')\"" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-ci-test", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "new:adr", "Send reminders by SMS"], { cwd: tempDir }).status,
+          0,
+        );
+
+        // 2. Run install:ci and inspect generated workflow
+        const ciRes = spawnSync(process.execPath, [cliBin, "install:ci"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(ciRes.status, 0, `install:ci failed: ${ciRes.stderr}`);
+
+        const workflowPath = join(tempDir, ".github", "workflows", "governance-gate.yml");
+        const workflowYaml = readFileSync(workflowPath, "utf8");
+        assert.ok(
+          workflowYaml.includes(`npx --yes ${expectedSpec} check --fail-on-review`),
+          `Expected pinned check --fail-on-review in workflow, got:\n${workflowYaml}`,
+        );
+        assert.ok(
+          workflowYaml.includes(
+            `npx --yes ${expectedSpec} agent:audit --base=origin/\${{ github.base_ref }}`,
+          ),
+          `Expected pinned PR agent:audit step in workflow, got:\n${workflowYaml}`,
+        );
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: initial ci setup"', { cwd: tempDir });
+
+        // 3. Default check exits 0 on REQUIRES_REVIEW, while check --fail-on-review (used by CI) exits 1
+        const standardCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(standardCheck.status, 0, `Standard check should exit 0 on REQUIRES_REVIEW`);
+        assert.match(standardCheck.stdout, /GOVERNANCE VERDICT:\s+\[REQUIRES_REVIEW\]/);
+
+        const failOnReviewCheck = spawnSync(process.execPath, [cliBin, "check", "--fail-on-review"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(
+          failOnReviewCheck.status,
+          1,
+          "CI merge gate (check --fail-on-review) must exit 1 on REQUIRES_REVIEW",
+        );
+        assert.match(failOnReviewCheck.stderr, /REQUIRES_REVIEW and --fail-on-review is enabled/);
+
+        // 4. Unpinned github: spec in a workflow triggers CI Workflow Pinning warning in check
+        writeFileSync(
+          workflowPath,
+          workflowYaml.replaceAll(expectedSpec, "github:muathrabuouda/ai-governance"),
+          "utf8",
+        );
+        const unpinnedCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.match(
+          unpinnedCheck.stderr + unpinnedCheck.stdout,
+          /CI Workflow Pinning:.*unpinned GitHub package spec/,
+          "Expected check to warn about unpinned github: spec in workflow",
+        );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

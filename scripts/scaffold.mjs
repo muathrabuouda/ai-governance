@@ -830,6 +830,88 @@ fi
 }
 
 /**
+ * Derives the Ugarit release tag (e.g. "v1.02.29") matching the currently running
+ * ai-governance-engine package.json version so generated CI workflows are strictly pinned.
+ *
+ * @returns {string}
+ */
+export function getPinnedGovernanceTag() {
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(rootDir, "package.json"), "utf8"));
+    const match = String(pkg.version || "").match(/^(\d+)\.(\d+)\.(\d+)$/);
+    if (match) {
+      const [, maj, min, pat] = match;
+      return `v${Number(maj)}.${String(Number(min)).padStart(2, "0")}.${String(Number(pat)).padStart(2, "0")}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return "v1.00.00";
+}
+
+/**
+ * Returns the pinned GitHub package spec for the running ai-governance-engine release.
+ *
+ * @returns {string}
+ */
+export function getPinnedGovernanceSpec() {
+  return `github:muathrabuouda/ai-governance#${getPinnedGovernanceTag()}`;
+}
+
+/**
+ * Audits `.github/workflows/*.{yml,yaml}` for unpinned `github:<owner>/<repo>` package specs
+ * (missing `#<tag|sha>` or referencing floating branch refs such as `#main`/`#master`/`#HEAD`).
+ *
+ * @param {string} [projectRoot]
+ * @returns {{ ok: boolean, warnings: string[], scannedFiles: string[] }}
+ */
+export function auditCiWorkflowPinning(projectRoot = process.cwd()) {
+  const workflowsDir = resolve(projectRoot, ".github", "workflows");
+  const warnings = [];
+  const scannedFiles = [];
+
+  if (!existsSync(workflowsDir)) {
+    return { ok: true, warnings, scannedFiles };
+  }
+
+  const files = readdirSync(workflowsDir)
+    .filter((f) => /\.ya?ml$/i.test(f))
+    .sort();
+  const pinnedExampleTag = getPinnedGovernanceTag();
+  const floatingRefs = new Set(["main", "master", "develop", "head"]);
+  const specRegex = /\bgithub:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#([^\s"'`]+))?/g;
+
+  for (const file of files) {
+    const relPath = `.github/workflows/${file}`;
+    scannedFiles.push(relPath);
+    let content = "";
+    try {
+      content = readFileSync(resolve(workflowsDir, file), "utf8");
+    } catch {
+      continue;
+    }
+
+    let match;
+    while ((match = specRegex.exec(content)) !== null) {
+      const fullSpec = match[0];
+      const repoSlug = match[1];
+      const ref = match[2];
+      if (!ref || floatingRefs.has(ref.toLowerCase())) {
+        warnings.push(
+          `${relPath}: unpinned GitHub package spec "${fullSpec}" — pin to a release tag (e.g. "github:${repoSlug}#${pinnedExampleTag}") or commit SHA.`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    warnings,
+    scannedFiles,
+  };
+}
+
+/**
  * Generates an automated GitHub Actions CI/CD governance gate workflow in .github/workflows/governance-gate.yml.
  * Installs target stack dependencies (PHP Composer, Node npm, Gradle) before executing the verification gate.
  * @param {string} [projectRoot]
@@ -932,6 +1014,8 @@ export function installCiWorkflow(projectRoot = process.cwd(), force = false) {
 `;
   }
 
+  const pinnedSpec = getPinnedGovernanceSpec();
+
   const workflowContent = `name: AI Governance Verification Gate
 
 on:
@@ -966,13 +1050,15 @@ jobs:
           node-version: 22
 ${stackSteps}
       - name: Run AI Governance Verification Gate
+        # Merge gate: --fail-on-review fails CI when verdict is REQUIRES_REVIEW (e.g. unfilled ADRs or unpinned workflows).
+        # Remove --fail-on-review to allow REQUIRES_REVIEW merges, or add --strict to enforce all optional gates.
         run: |
-          npx github:muathrabuouda/ai-governance check
+          npx --yes ${pinnedSpec} check --fail-on-review
 
       - name: Audit Pull Request Diff Against Agent Contract
         if: github.event_name == 'pull_request'
         run: |
-          npx github:muathrabuouda/ai-governance agent:audit --base=origin/\${{ github.base_ref }}
+          npx --yes ${pinnedSpec} agent:audit --base=origin/\${{ github.base_ref }}
 `;
 
   writeFileSync(workflowPath, workflowContent, "utf8");

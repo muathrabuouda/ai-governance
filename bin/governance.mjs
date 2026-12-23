@@ -22,6 +22,7 @@ import {
   addThreatModel,
   generateAgentRules,
   verifyAgentRulesIntegrity,
+  auditCiWorkflowPinning,
   installGitHooks,
   installCiWorkflow,
 } from "../scripts/scaffold.mjs";
@@ -273,10 +274,14 @@ const COMMANDS = {
   // Verification & Engineering Gates
   check: {
     description:
-      "Run complete policy-driven verification pipeline across all detected project stacks: governance check [--profile=strict|standard|lenient] [--strict]",
+      "Run complete policy-driven verification pipeline across all detected project stacks: governance check [--profile=strict|standard|lenient] [--strict] [--fail-on-review]",
     action: () => {
-      assertAllowedFlags("check", args, { exact: ["--strict"], prefixes: ["--profile="] });
+      assertAllowedFlags("check", args, {
+        exact: ["--strict", "--fail-on-review"],
+        prefixes: ["--profile="],
+      });
       const hasStrictFlag = args.includes("--strict");
+      const failOnReview = args.includes("--fail-on-review");
       const profileArg = args.find((a) => a.startsWith("--profile="));
       const explicitProfile = profileArg ? profileArg.replace("--profile=", "").trim() : undefined;
       if (hasStrictFlag && explicitProfile && explicitProfile !== "strict") {
@@ -792,6 +797,32 @@ const COMMANDS = {
         failed = true;
       }
 
+      // 10c. Audit CI workflow files for unpinned github: package specs
+      const ciPinAudit = auditCiWorkflowPinning(process.cwd());
+      if (!ciPinAudit.ok) {
+        const isStrictProfile = policy.profile === "strict" || Boolean(policy.fail_on_warning);
+        for (const w of ciPinAudit.warnings) {
+          if (isStrictProfile) {
+            console.error(`   [FAIL] CI Workflow Pinning: ${w}`);
+          } else {
+            console.warn(`   [WARN] CI Workflow Pinning: ${w}`);
+          }
+        }
+        gateResults.push({
+          key: "ci_workflow_pinning",
+          name: "CI Workflow Pinning",
+          required: isStrictProfile,
+          status: isStrictProfile ? GateStatus.FAILED : GateStatus.REQUIRES_REVIEW,
+          passed: !isStrictProfile,
+          blocking: isStrictProfile,
+          message: ciPinAudit.warnings.join("; "),
+          findings: ciPinAudit.warnings,
+        });
+        if (isStrictProfile) {
+          failed = true;
+        }
+      }
+
       const verdict = generateVerdict({ gateResults, policy, stacks, startTime }, process.cwd());
 
       console.log(`\n================================================================`);
@@ -812,6 +843,12 @@ const COMMANDS = {
         const reviewGates = gateResults
           .filter((g) => g.status === GateStatus.REQUIRES_REVIEW)
           .map((g) => g.name || g.key);
+        if (failOnReview) {
+          console.error(
+            `\n[FAIL] GOVERNANCE FAILED: Verdict is REQUIRES_REVIEW and --fail-on-review is enabled (${reviewGates.join(", ") || verdict.summary}).\n`,
+          );
+          process.exit(1);
+        }
         if (reviewGates.length > 0) {
           console.log(
             `\n[PASS] Required gates passed. ${reviewGates.length} gate${reviewGates.length === 1 ? "" : "s"} need${reviewGates.length === 1 ? "s" : ""} human review: ${reviewGates.join(", ")}\n`,
