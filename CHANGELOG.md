@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.03.00](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.03.00) - 2026-12-24
+
+### Added
+
+- **Performance NFR Budgets (`governance bench [nfr-id]`):** Added `scripts/bench-engine.mjs` to parse time budgets from `docs/foundation/02-spec.md`, execute `// @nfr <id>` benchmarks in an isolated temporary workspace copy, compute `p50`/`p95` metrics, write `.governance/evidence/bench.json`, display NFR bench status in `governance trace`, and enforce the `performance` policy gate in `governance check` (#47).
+- **Legacy Behavior-Preserving Refactor Guard (`governance refactor:check` & `governance new:characterization`):** Added `scripts/refactor-guard.mjs` to verify that refactors preserve existing tests, public module exports, and passing test outcomes across isolated base vs target workspace copies; wired automatic `refactor:check` execution into the `commit-msg` hook for `refactor:` commits; added characterization test scaffolding (`// @characterization <file>`) surfaced in `governance trace` (#47).
+- **i18n Locale Parity & Placeholder Auditor (`governance i18n`):** Added `scripts/i18n-audit.mjs` supporting JSON, PHP array, and Android XML locale files, detecting missing/extra keys, placeholder mismatches (`{name}`, `{{name}}`, `:name`, `%s`, `%d`, `%1$s`), optional `--scan-hardcoded` string detection with allow-list support, `.governance/evidence/i18n.json` output, and the `i18n` policy gate in `governance check` (#47).
+
 ## [v1.02.34](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.34) - 2026-12-24
 
 ### Fixed
