@@ -5,6 +5,13 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.02.34](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.34) - 2026-12-24
+
+### Fixed
+
+- Replaced the unquoted `#` inside the `echo` command of the `#44` test with a POSIX-safe command so `npm test` passes cleanly on Linux/macOS CI (#45).
+- Treated approved spec-first stories with no code or test artifacts yet as `PENDING` in `trace` and skipped them in `auditActiveStoryCriteriaVerification()` until implementation begins (while still auditing any story with code/tests or marked `[x]` completed), and scoped `test_addition_only` to tests committed in `HEAD` so agents can rewrite their own new uncommitted test files via `governance exec` (#46).
+
 ## [v1.02.33](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.02.33) - 2026-12-24
 
 ### Fixed
