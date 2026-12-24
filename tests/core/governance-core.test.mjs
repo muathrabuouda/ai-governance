@@ -5306,7 +5306,7 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
             "--action=modify",
             "--target=docs/lifecycle/progress.md",
             "--",
-            "echo # Progress > docs/lifecycle/progress.md",
+            "echo Progress > docs/lifecycle/progress.md",
           ],
           { cwd: tempDir, encoding: "utf8" },
         );
