@@ -303,6 +303,36 @@ export function isTestFilePath(relPath) {
 }
 
 /**
+ * Checks whether a relative path exists in Git HEAD.
+ * Returns null if the workspace is not a Git repository or HEAD is unborn,
+ * allowing callers to fall back safely to filesystem existence checks.
+ *
+ * @param {string} projectRoot
+ * @param {string} normPath
+ * @returns {boolean|null}
+ */
+function isFileTrackedInHead(projectRoot, normPath) {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: projectRoot,
+      stdio: "ignore",
+    });
+  } catch {
+    return null;
+  }
+
+  try {
+    execFileSync("git", ["cat-file", "-e", `HEAD:${normPath}`], {
+      cwd: projectRoot,
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Checks if a relative path matches any protected path or directory prefix.
  * @param {string} relPath
  * @param {string[]} protectedPaths
@@ -708,7 +738,12 @@ export function auditAgentChanges(projectRoot = process.cwd(), options = {}) {
       }
     }
 
-    if (contract.forbiddenActions.modifyExistingTestFiles !== false && isModified && !hasHumanSignoff) {
+    if (
+      contract.forbiddenActions.modifyExistingTestFiles !== false &&
+      isModified &&
+      indexStatus !== "A" &&
+      !hasHumanSignoff
+    ) {
       if (isTestFilePath(filePath)) {
         recordViolation(
           filePath,
@@ -924,7 +959,9 @@ export function canAgentExecuteAction(action, targetPath, context = {}) {
   if (contract.forbiddenActions.modifyExistingTestFiles !== false && isTestFilePath(targetPath)) {
     const norm = normalizeRelPath(targetPath);
     const fullTargetPath = resolve(projectRoot, norm);
-    if (action === "modify" || (action === "write" && existsSync(fullTargetPath))) {
+    const trackedInHead = isFileTrackedInHead(projectRoot, norm);
+    const isExistingTest = trackedInHead === null ? existsSync(fullTargetPath) : trackedInHead;
+    if (isExistingTest && (action === "modify" || action === "write")) {
       return {
         allowed: false,
         reason: `Modifying existing test file "${targetPath}" is prohibited by agent contract (test_addition_only). Only new test files may be added.`,

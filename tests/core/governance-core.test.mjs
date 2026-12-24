@@ -2359,6 +2359,12 @@ What we protect: Appointment cancellation integrity.
         mkdirSync(testsDir, { recursive: true });
 
         writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel appointment\n", "utf8");
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "cancel.mjs"),
+          "// @story 1\nexport function cancel() { return { ok: true }; }\n",
+          "utf8",
+        );
         writeFileSync(
           join(foundationDir, "02-spec.md"),
           `# Specification
@@ -2581,6 +2587,12 @@ What we protect: x
         mkdirSync(testsDir, { recursive: true });
 
         writeFileSync(join(lifecycleDir, "progress.md"), "- [ ] Story 1: Cancel appointment\n", "utf8");
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "cancel.mjs"),
+          "// @story 1\nexport function cancel() { return { ok: true }; }\n",
+          "utf8",
+        );
         writeFileSync(
           join(foundationDir, "02-spec.md"),
           `# Specification
@@ -5328,6 +5340,145 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
           /Criteria Traceability:.*Story 2:.*2\.3 is WEAK/,
           `Expected WEAK reason in Criteria Traceability failure, got: ${checkRes.stderr}`,
         );
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test("spec-first approved story with no code yet is PENDING and passes check; gateway allows rewriting new uncommitted test while blocking HEAD test edits (#46)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-46-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        // Bootstrap project with contract, package.json, and one existing committed test in HEAD
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        assert.equal(initAgentContract(tempDir), true);
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "tests", "existing.test.js"),
+          `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("baseline", () => { assert.strictEqual(1 + 1, 2); });\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-spec-first",
+              version: "1.0.0",
+              type: "module",
+              scripts: { test: "node --test tests/*.test.js" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-spec-first", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: initial commit"', { cwd: tempDir });
+
+        // 1. Spec-first flow: new:story + approve:spec + new:threat (filled) with NO code or tests yet
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "new:story", "2", "Send an SMS reminder"], { cwd: tempDir })
+            .status,
+          0,
+        );
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "approve:spec", "Muath R Abu Ouda"], { cwd: tempDir }).status,
+          0,
+        );
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "new:threat", "2", "Send an SMS reminder"], { cwd: tempDir })
+            .status,
+          0,
+        );
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-2.md"),
+          `# Threat model — story 2\nWhat we protect: SMS reminder timing and recipient privacy.\n| Threat (STRIDE) | How it could happen here | Control | Test or check |\n| :-- | :-- | :-- | :-- |\n| Spoofing | Wrong recipient | Patient ownership check | reminders.test.js |\n`,
+          "utf8",
+        );
+        assert.equal(
+          spawnSync(
+            process.execPath,
+            [cliBin, "approve:change", "docs/lifecycle/threat-model/story-2.md", "--actor=Muath"],
+            { cwd: tempDir },
+          ).status,
+          0,
+        );
+
+        // trace shows Story 2 as PENDING and governance check passes (no Criteria Traceability failure)
+        const pendingMatrix = buildTraceabilityMatrix(tempDir);
+        assert.equal(
+          pendingMatrix["2"].status,
+          "PENDING",
+          "Approved story with no code/tests must be PENDING",
+        );
+
+        const specFirstCheck = spawnSync(process.execPath, [cliBin, "check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          specFirstCheck.status,
+          0,
+          `Spec-first check with no code yet must pass, got stderr:\n${specFirstCheck.stderr}`,
+        );
+        assert.equal(specFirstCheck.stderr.includes("Criteria Traceability"), false);
+
+        // 2. Agent writes a brand-new uncommitted test via gateway, then rewrites it via gateway -> ALLOWED
+        const firstWrite = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=write",
+            "--target=tests/reminders.test.js",
+            "--",
+            "echo // weak v1 > tests/reminders.test.js",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(firstWrite.status, 0, `First write of new test failed: ${firstWrite.stderr}`);
+
+        const rewriteNew = spawnSync(
+          process.execPath,
+          [
+            cliBin,
+            "exec",
+            "--action=modify",
+            "--target=tests/reminders.test.js",
+            "--",
+            "echo // strong v2 > tests/reminders.test.js",
+          ],
+          { cwd: tempDir, encoding: "utf8" },
+        );
+        assert.equal(
+          rewriteNew.status,
+          0,
+          `Rewriting brand-new uncommitted test (not in HEAD) must be allowed, got: ${rewriteNew.stderr}`,
+        );
+
+        // 3. Modifying an existing test that IS in HEAD is still DENIED by the gateway
+        const modifyHeadTest = canAgentExecuteAction("modify", "tests/existing.test.js", {
+          projectRoot: tempDir,
+        });
+        assert.equal(
+          modifyHeadTest.allowed,
+          false,
+          "Modifying a test committed in HEAD must still be denied",
+        );
+        assert.equal(modifyHeadTest.rule, "forbiddenActions:modifyExistingTestFiles");
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

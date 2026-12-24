@@ -383,9 +383,11 @@ export function parseTestSummaryCount(rawOutput) {
 }
 
 /**
- * Audits all active stories — every approved, non-deprecated story that is either listed
- * in progress.md OR has code/test artifacts in the repository — to ensure every acceptance
- * criterion has a non-weak test binding and passed in the live test run.
+ * Audits all active stories — every approved, non-deprecated story that either has code/test
+ * artifacts in the repository OR is marked completed (`- [x]`) in progress.md — to ensure every
+ * acceptance criterion has a non-weak test binding and passed in the live test run.
+ * Spec-first stories that are approved and pending (`- [ ]`) with zero code and zero tests yet
+ * are treated as PENDING and do not fail the gate until implementation begins.
  *
  * @param {Record<string, object>} matrix
  * @param {string} [projectRoot]
@@ -399,7 +401,8 @@ export function auditActiveStoryCriteriaVerification(matrix, projectRoot = proce
   if (existsSync(progressPath)) {
     try {
       const progressText = readFileSync(progressPath, "utf8");
-      for (const m of progressText.matchAll(/- \[[ xX]\]\s+Story\s+([0-9]+)/gi)) {
+      // Completed stories (`- [x] Story N`) must always satisfy criteria even if code/tests were removed
+      for (const m of progressText.matchAll(/- \[[xX]\]\s+Story\s+([0-9]+)/gi)) {
         storiesToAudit.add(m[1]);
       }
     } catch {
@@ -810,6 +813,8 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
           status = "BOUND";
         } else if (implementations.length > 0) {
           status = "PARTIALLY_VERIFIED";
+        } else if (tests.length === 0) {
+          status = "PENDING";
         } else {
           status = "APPROVED";
         }
@@ -828,6 +833,8 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
           status = "PARTIALLY_BOUND";
         } else if (implementations.length > 0) {
           status = "IMPLEMENTED";
+        } else if (tests.length === 0) {
+          status = "PENDING";
         } else {
           status = "APPROVED";
         }
