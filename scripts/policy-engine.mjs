@@ -43,6 +43,8 @@ export const BUILTIN_PROFILES = {
       test_suite: { required: true, on_missing: "fail", on_failure: "fail" },
       design_system: { required: true, on_missing: "skip", on_failure: "fail" },
       mutation: { required: true, enabled: true, on_missing: "skip", on_failure: "fail", minScore: 80 },
+      performance: { required: true, on_missing: "skip", on_failure: "fail" },
+      i18n: { required: true, on_missing: "skip", on_failure: "fail" },
     },
   },
   standard: {
@@ -60,6 +62,8 @@ export const BUILTIN_PROFILES = {
       test_suite: { required: true, on_missing: "fail", on_failure: "fail" },
       design_system: { required: false, on_missing: "skip", on_failure: "warn" },
       mutation: { required: false, enabled: true, on_missing: "skip", on_failure: "warn", minScore: 70 },
+      performance: { required: false, on_missing: "skip", on_failure: "warn" },
+      i18n: { required: false, on_missing: "skip", on_failure: "warn" },
     },
   },
   lenient: {
@@ -77,6 +81,8 @@ export const BUILTIN_PROFILES = {
       test_suite: { required: false, on_missing: "skip", on_failure: "warn" },
       design_system: { required: false, on_missing: "skip", on_failure: "warn" },
       mutation: { required: false, enabled: false, on_missing: "skip", on_failure: "warn", minScore: 60 },
+      performance: { required: false, on_missing: "skip", on_failure: "warn" },
+      i18n: { required: false, on_missing: "skip", on_failure: "warn" },
     },
   },
 };
@@ -151,6 +157,18 @@ export const DEFAULT_POLICY = {
       on_missing: "skip",
       on_failure: "warn",
       minScore: 70,
+    },
+    performance: {
+      name: "Performance NFR Budgets",
+      required: false,
+      on_missing: "skip",
+      on_failure: "warn",
+    },
+    i18n: {
+      name: "i18n Locale Parity",
+      required: false,
+      on_missing: "skip",
+      on_failure: "warn",
     },
   },
 };

@@ -5483,5 +5483,229 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("bench enforces NFR budgets in isolation, refactor:check guards behavior/exports/tests, and i18n audits locale parity & placeholders (#47)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-47-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        // Bootstrap project
+        assert.equal(spawnSync(process.execPath, [cliBin, "init", "Clinic API"], { cwd: tempDir }).status, 0);
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-ep13",
+              version: "1.0.0",
+              type: "module",
+              scripts: { test: "node --test tests/*.test.js" },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-ep13", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+
+        // --- PART 1: Performance NFR budgets (governance bench) ---
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        writeFileSync(
+          specPath,
+          `# Spec\n\n### Story 1: Appointments\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 1.1 | Valid slot | Booked | Confirmed |\n\n## 5. Non-Functional Requirements (NFRs)\n\n| ID | Quality Attribute | Target Metric & Measurement Condition |\n| :-- | :-- | :-- |\n| **NFR-1** | Performance | due() for 1,000 appointments under 200 ms (p95) |\n| **NFR-2** | Performance | slow op under 5 ms (p95) |\n`,
+          "utf8",
+        );
+
+        // 1a. Missing bench -> NO_BENCH failure (exit 1)
+        const noBenchRes = spawnSync(process.execPath, [cliBin, "bench", "1", "--runs=3"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(noBenchRes.status, 1, "Budgeted NFR with no bench must exit 1");
+        assert.match(noBenchRes.stdout, /NO BENCH/);
+
+        // 1b. Under-budget bench -> PASSED (exit 0) and working tree has no stray temp files
+        mkdirSync(join(tempDir, "bench"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "bench", "due.bench.js"),
+          `// @nfr 1\nexport default function () {\n  let sum = 0;\n  for (let i = 0; i < 1000; i++) sum += i;\n  return sum;\n}\n`,
+          "utf8",
+        );
+        const passBenchRes = spawnSync(process.execPath, [cliBin, "bench", "1", "--runs=5"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          passBenchRes.status,
+          0,
+          `Under-budget bench should pass, got:\n${passBenchRes.stdout}\n${passBenchRes.stderr}`,
+        );
+        assert.match(passBenchRes.stdout, /\[PASS\] NFR-1/);
+        assert.equal(existsSync(join(tempDir, ".governance", "evidence", "bench.json")), true);
+
+        // 1c. Over-budget bench -> OVER_BUDGET (exit 1)
+        writeFileSync(
+          join(tempDir, "bench", "slow.bench.js"),
+          `// @nfr 2\nexport default async function () {\n  await new Promise((r) => setTimeout(r, 25));\n}\n`,
+          "utf8",
+        );
+        const failBenchRes = spawnSync(process.execPath, [cliBin, "bench", "2", "--runs=3"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(failBenchRes.status, 1, "Over-budget bench must exit 1");
+        assert.match(failBenchRes.stdout, /OVER BUDGET/);
+
+        // --- PART 2: Legacy refactor:check + new:characterization ---
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "legacy-fee.js"),
+          `export function computeFee(amount) {\n  const rate = 0.1;\n  return amount + amount * rate;\n}\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "tests", "legacy-fee.test.js"),
+          `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { computeFee } from "../src/legacy-fee.js";\ntest("computes 10% fee", () => { assert.strictEqual(computeFee(100), 110); });\n`,
+          "utf8",
+        );
+
+        // Scaffold characterization test and verify trace lists it
+        const charRes = spawnSync(process.execPath, [cliBin, "new:characterization", "src/legacy-fee.js"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(charRes.status, 0, `new:characterization failed: ${charRes.stderr}`);
+        assert.equal(
+          existsSync(join(tempDir, "tests", "characterization", "legacy-fee.characterization.test.js")),
+          true,
+        );
+        const traceOut = spawnSync(process.execPath, [cliBin, "trace"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        }).stdout;
+        assert.match(traceOut, /Legacy Characterization Tests:/);
+        assert.match(traceOut, /src\/legacy-fee\.js/);
+        assert.match(traceOut, /Performance NFR Budgets:/);
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "chore: baseline before refactor"', { cwd: tempDir });
+
+        // 2a. Pure internal helper extraction (same behavior, same export, untouched tests) -> PASS
+        writeFileSync(
+          join(tempDir, "src", "legacy-fee.js"),
+          `function taxOf(v) { return v * 0.1; }\nexport function computeFee(amount) {\n  return amount + taxOf(amount);\n}\n`,
+          "utf8",
+        );
+        const goodRef = spawnSync(process.execPath, [cliBin, "refactor:check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          goodRef.status,
+          0,
+          `Pure refactor must pass, got:\n${goodRef.stdout}\n${goodRef.stderr}`,
+        );
+
+        // 2b. Behavior-changing refactor (20% instead of 10%) -> FAIL
+        writeFileSync(
+          join(tempDir, "src", "legacy-fee.js"),
+          `export function computeFee(amount) {\n  return amount + amount * 0.2;\n}\n`,
+          "utf8",
+        );
+        const badBehaviorRef = spawnSync(process.execPath, [cliBin, "refactor:check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(badBehaviorRef.status, 1, "Behavior-changing refactor must fail");
+        assert.match(badBehaviorRef.stdout, /BEHAVIOR CHANGED/);
+
+        // 2c. Editing an existing test during a refactor -> FAIL
+        execSync("git checkout -- src/legacy-fee.js", { cwd: tempDir });
+        writeFileSync(
+          join(tempDir, "tests", "legacy-fee.test.js"),
+          `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("weakened", () => { assert.ok(true); });\n`,
+          "utf8",
+        );
+        const editedTestRef = spawnSync(process.execPath, [cliBin, "refactor:check"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(editedTestRef.status, 1, "Refactor modifying existing test must fail");
+        assert.match(editedTestRef.stdout, /TEST MODIFIED/);
+        execSync("git checkout -- tests/legacy-fee.test.js", { cwd: tempDir });
+
+        // --- PART 3: i18n locale parity & placeholder mismatch ---
+        mkdirSync(join(tempDir, "locales"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "locales", "en.json"),
+          JSON.stringify(
+            {
+              greeting: "Hello {name}",
+              cancel_ok: "Appointment cancelled",
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "locales", "ar.json"),
+          JSON.stringify(
+            {
+              greeting: "مرحباً {user}",
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+
+        const badI18n = spawnSync(process.execPath, [cliBin, "i18n"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(badI18n.status, 1, "Missing ar key and placeholder mismatch must fail i18n");
+        assert.match(badI18n.stdout, /missing 1 key.*cancel_ok/i);
+        assert.match(badI18n.stdout, /Placeholder mismatch.*greeting/i);
+
+        // Fix ar.json -> passes cleanly
+        writeFileSync(
+          join(tempDir, "locales", "ar.json"),
+          JSON.stringify(
+            {
+              greeting: "مرحباً {name}",
+              cancel_ok: "تم إلغاء الموعد",
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        const goodI18n = spawnSync(process.execPath, [cliBin, "i18n"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        });
+        assert.equal(goodI18n.status, 0, `Synced locales must pass i18n, got:\n${goodI18n.stdout}`);
+        assert.match(goodI18n.stdout, /All locale keys and placeholders are in sync/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

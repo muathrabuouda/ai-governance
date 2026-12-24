@@ -81,6 +81,18 @@ import {
   formatMutationTerminal,
   loadLatestMutationReport,
 } from "../scripts/mutation-engine.mjs";
+import {
+  extractNfrBudgets,
+  runBenchmarks,
+  formatBenchTerminal,
+  loadLatestBenchReport,
+} from "../scripts/bench-engine.mjs";
+import {
+  runRefactorCheck,
+  formatRefactorCheckTerminal,
+  scaffoldCharacterizationTest,
+} from "../scripts/refactor-guard.mjs";
+import { runI18nAudit, formatI18nTerminal } from "../scripts/i18n-audit.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -901,6 +913,82 @@ const COMMANDS = {
         }
       }
 
+      // 10f. Evaluate Performance NFR Budgets gate (when budgeted NFRs exist in 02-spec.md)
+      const budgetedNfrs = extractNfrBudgets(process.cwd()).filter((n) => n.budgetMs !== null);
+      if (budgetedNfrs.length > 0) {
+        const benchReport = loadLatestBenchReport(process.cwd());
+        const perfViolations = [];
+        if (!benchReport || !Array.isArray(benchReport.results)) {
+          for (const nfr of budgetedNfrs) {
+            perfViolations.push(`${nfr.id}: no benchmark evidence (.governance/evidence/bench.json missing)`);
+          }
+        } else {
+          const byId = new Map(benchReport.results.map((r) => [r.id, r]));
+          for (const nfr of budgetedNfrs) {
+            const res = byId.get(nfr.id);
+            if (!res || res.status === "NO_BENCH") {
+              perfViolations.push(`${nfr.id}: no benchmark file tagged with // @nfr ${nfr.number}`);
+            } else if (res.status !== "PASSED") {
+              perfViolations.push(`${nfr.id}: ${res.error || res.status}`);
+            }
+          }
+        }
+        const perfPassed = perfViolations.length === 0;
+        const gPerf = evaluateGate(
+          "performance",
+          {
+            status: perfPassed ? GateStatus.PASSED : GateStatus.FAILED,
+            message: perfPassed
+              ? `All ${budgetedNfrs.length} performance NFR budget(s) satisfied`
+              : `${perfViolations.length} performance NFR budget violation(s)`,
+          },
+          policy,
+        );
+        if (!perfPassed) {
+          const logFn = gPerf.blocking ? console.error : console.warn;
+          for (const pv of perfViolations) {
+            logFn(`   [${gPerf.blocking ? "FAIL" : "WARN"}] Performance NFR: ${pv}`);
+          }
+          if (gPerf.blocking) failed = true;
+        }
+        gateResults.push({
+          key: "performance",
+          name: policy.gates?.performance?.name || "Performance NFR Budgets",
+          required: Boolean(policy.gates?.performance?.required),
+          ...gPerf,
+          findings: perfViolations,
+        });
+      }
+
+      // 10g. Evaluate i18n Locale Parity gate (skipped when no locale files exist)
+      const i18nReport = runI18nAudit(process.cwd());
+      if (i18nReport.hasLocales) {
+        const gI18n = evaluateGate(
+          "i18n",
+          {
+            status: i18nReport.ok ? GateStatus.PASSED : GateStatus.FAILED,
+            message: i18nReport.ok
+              ? `Locale parity verified across ${i18nReport.locales.join(", ")}`
+              : `${i18nReport.violations.length} i18n parity violation(s) detected`,
+          },
+          policy,
+        );
+        if (!i18nReport.ok) {
+          const logFn = gI18n.blocking ? console.error : console.warn;
+          for (const iv of i18nReport.violations) {
+            logFn(`   [${gI18n.blocking ? "FAIL" : "WARN"}] i18n Parity: ${iv}`);
+          }
+          if (gI18n.blocking) failed = true;
+        }
+        gateResults.push({
+          key: "i18n",
+          name: policy.gates?.i18n?.name || "i18n Locale Parity",
+          required: Boolean(policy.gates?.i18n?.required),
+          ...gI18n,
+          findings: i18nReport.violations,
+        });
+      }
+
       const verdict = generateVerdict({ gateResults, policy, stacks, startTime }, process.cwd());
 
       console.log(`\n================================================================`);
@@ -1102,6 +1190,76 @@ const COMMANDS = {
         maxMutantsPerFile: Number.isFinite(maxMutantsPerFile) ? maxMutantsPerFile : undefined,
       });
       console.log(formatMutationTerminal(report));
+      if (!report.ok) {
+        process.exit(1);
+      }
+    },
+  },
+  bench: {
+    description:
+      "Measure NFR performance budgets in an isolated workspace copy: governance bench [nfr-id] [--runs=<n>]",
+    action: () => {
+      assertAllowedFlags("bench", args, { prefixes: ["--runs="] });
+      const runsArg = args.find((a) => a.startsWith("--runs="));
+      const runs = runsArg ? Number(runsArg.replace("--runs=", "").trim()) : undefined;
+      const positional = args.filter((a) => !a.startsWith("-"));
+      const nfrFilter = positional[0];
+      const report = runBenchmarks(process.cwd(), {
+        nfrFilter,
+        runs: Number.isFinite(runs) ? runs : undefined,
+      });
+      console.log(formatBenchTerminal(report));
+      if (!report.ok) {
+        process.exit(1);
+      }
+    },
+  },
+  "refactor:check": {
+    description:
+      "Verify a refactor preserves tests, behavior, and public exports: governance refactor:check [--base=<ref>]",
+    action: () => {
+      assertAllowedFlags("refactor:check", args, { prefixes: ["--base="] });
+      const baseFlag = args.find((a) => a.startsWith("--base="));
+      const baseRef = baseFlag ? baseFlag.replace("--base=", "").trim() : undefined;
+      if (baseFlag !== undefined && !baseRef) {
+        console.error("[ERROR] --base requires a non-empty Git ref");
+        process.exit(1);
+      }
+      const res = runRefactorCheck(process.cwd(), { baseRef });
+      console.log(formatRefactorCheckTerminal(res));
+      if (!res.passed) {
+        process.exit(1);
+      }
+    },
+  },
+  "new:characterization": {
+    description:
+      "Scaffold a characterization test pinning legacy module behavior: governance new:characterization <file>",
+    action: () => {
+      assertAllowedFlags("new:characterization", args);
+      const targetFile = args[0];
+      if (!targetFile) {
+        console.error("Usage: governance new:characterization <file>");
+        process.exit(1);
+      }
+      const res = scaffoldCharacterizationTest(targetFile, process.cwd());
+      if (!res.created) {
+        console.error(`[FAIL] ${res.error}`);
+        process.exit(1);
+      }
+      console.log(`[PASS] Created characterization test at ${res.testPath}`);
+    },
+  },
+  i18n: {
+    description:
+      "Audit locale key parity, placeholder consistency, and optional hard-coded strings: governance i18n [--scan-hardcoded] [--allow=<file>]",
+    action: () => {
+      assertAllowedFlags("i18n", args, { exact: ["--scan-hardcoded"], prefixes: ["--allow="] });
+      const scanHardcoded = args.includes("--scan-hardcoded");
+      const allowArg = args.find((a) => a.startsWith("--allow="));
+      const allowListPath = allowArg ? allowArg.replace("--allow=", "").trim() : undefined;
+      const report = runI18nAudit(process.cwd(), { scanHardcoded, allowListPath });
+      console.log(formatI18nTerminal(report));
       if (!report.ok) {
         process.exit(1);
       }
@@ -1431,7 +1589,9 @@ const COMMANDS = {
       if (existsSync(demoScript)) {
         runScript("golden-project/scripts/bench.mjs");
       } else {
-        console.log("Benchmark demo is available in the source repository.");
+        console.log(
+          "To measure performance budgets on your own project, run: governance bench [nfr-id]\nFor the bundled golden-project demo, clone https://github.com/muathrabuouda/ai-governance and run: npx tsx golden-project/scripts/bench.mjs",
+        );
       }
     },
   },
@@ -1503,6 +1663,7 @@ ${Object.entries(COMMANDS)
       "list:adr",
       "new:story",
       "new:threat",
+      "new:characterization",
       "approve:spec",
       "deprecate:story",
       "rules",
@@ -1524,6 +1685,9 @@ ${Object.entries(COMMANDS)
       "approvers:add",
       "trace",
       "mutate",
+      "bench",
+      "refactor:check",
+      "i18n",
       "audit:git",
       "audit:design",
       "secrets",

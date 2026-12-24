@@ -147,6 +147,10 @@ governance <command> [options]
 | `evidence:verify [--strict]`                          | Verifies SHA-256 content digest, semantic consistency, and detached GPG signature of `verdict.json`.   |
 | `trace [story]`                                       | Displays the requirement-to-code and test traceability matrix.                                         |
 | `mutate [story]`                                      | Runs isolated mutation testing on story source files and saves `.governance/evidence/mutation.json`.   |
+| `bench [nfr-id] [--runs=<n>]`                         | Measures budgeted NFRs (`// @nfr <id>`) in isolation and saves `.governance/evidence/bench.json`.      |
+| `refactor:check [--base=<ref>]`                       | Verifies that refactors preserve tests, public exports, and behavior across base vs target copies.     |
+| `new:characterization <file>`                         | Scaffolds a characterization test (`// @characterization <file>`) to pin legacy behavior.              |
+| `i18n [--scan-hardcoded]`                             | Checks locale key parity and placeholder consistency across JSON/PHP/XML locale files.                 |
 | `agent:init [--force]`                                | Initializes or resets the Agent Governance Contract (alias: `init:contract`).                          |
 | `agent:audit [--base=<ref>]`                          | Audits working tree or commit range (`<ref>...HEAD`) changes against the Agent Governance Contract.    |
 | `agent:check`                                         | Checks pre-execution agent permission (`--action=<type> --target=<path>`).                             |

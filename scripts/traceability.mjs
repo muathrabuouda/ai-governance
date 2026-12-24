@@ -12,6 +12,8 @@ import { basename, extname, join, resolve } from "node:path";
 import { extractCriteriaBlocks, loadGovernanceState, validateThreatModelFile } from "./state-guardian.mjs";
 import { getGovernanceDocsRelDir } from "./scaffold.mjs";
 import { getEvidenceDir } from "./verdict-engine.mjs";
+import { extractNfrBudgets, loadLatestBenchReport } from "./bench-engine.mjs";
+import { scanCharacterizationTests } from "./refactor-guard.mjs";
 
 /**
  * Acceptance criteria verification lifecycle states.
@@ -898,7 +900,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
  * @param {string} [filterStory]
  * @returns {string}
  */
-export function formatTraceabilityTerminal(matrix, filterStory) {
+export function formatTraceabilityTerminal(matrix, filterStory, projectRoot = process.cwd()) {
   const storyKeys = Object.keys(matrix).sort((a, b) => Number(a) - Number(b));
   if (storyKeys.length === 0) {
     return "[INFO] No stories found in specifications or state ledger.";
@@ -977,6 +979,36 @@ export function formatTraceabilityTerminal(matrix, filterStory) {
       lines.push(
         `  - Deprecation:    Reason: "${item.deprecationReason}" (Superseded by: ${item.supersededBy || "none"})`,
       );
+    }
+  }
+
+  // Display budgeted NFRs and latest benchmark status when present
+  const nfrs = extractNfrBudgets(projectRoot).filter((n) => n.budgetMs !== null);
+  if (nfrs.length > 0 && !filterStory) {
+    const benchReport = loadLatestBenchReport(projectRoot);
+    const benchById = new Map((benchReport?.results || []).map((r) => [r.id, r]));
+    lines.push(`\nPerformance NFR Budgets:`);
+    for (const nfr of nfrs) {
+      const b = benchById.get(nfr.id);
+      if (b && b.status === "PASSED") {
+        lines.push(`  - [PASS] ${nfr.id}: ${b.p95} ms p95 <= ${nfr.budgetMs} ms (${b.benchFile})`);
+      } else if (b && b.status === "OVER_BUDGET") {
+        lines.push(`  - [OVER_BUDGET] ${nfr.id}: ${b.measuredMs} ms > ${nfr.budgetMs} ms (${b.benchFile})`);
+      } else if (b && b.status === "NO_BENCH") {
+        lines.push(`  - [NO_BENCH] ${nfr.id}: ${nfr.target} (no // @nfr ${nfr.number} benchmark)`);
+      } else {
+        lines.push(`  - [NOT_MEASURED] ${nfr.id}: ${nfr.target} (run "governance bench")`);
+      }
+    }
+  }
+
+  // Display legacy files pinned with characterization tests when present
+  const charMap = scanCharacterizationTests(projectRoot);
+  const charTargets = Object.keys(charMap).sort();
+  if (charTargets.length > 0 && !filterStory) {
+    lines.push(`\nLegacy Characterization Tests:`);
+    for (const target of charTargets) {
+      lines.push(`  - ${target} -> ${charMap[target].join(", ")}`);
     }
   }
 

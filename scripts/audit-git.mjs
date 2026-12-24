@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GateStatus } from "./policy-engine.mjs";
+import { runRefactorCheck, formatRefactorCheckTerminal } from "./refactor-guard.mjs";
 
 const CONVENTIONAL_TYPES = [
   "feat",
@@ -252,6 +253,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       process.exit(1);
     }
     console.log(`[PASS] Commit message valid: ${subject}`);
+
+    // Automatically enforce refactor:check when commit type is "refactor"
+    if (/^refactor(?:\([^)]*\))?:/i.test(subject)) {
+      const refCheck = runRefactorCheck(targetDir);
+      if (!refCheck.passed) {
+        console.error(formatRefactorCheckTerminal(refCheck));
+        process.exit(1);
+      }
+      console.log(`[PASS] Refactor behavior guard passed.`);
+    }
+
     process.exit(0);
   }
 
