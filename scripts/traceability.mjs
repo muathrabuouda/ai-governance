@@ -39,7 +39,7 @@ export const CriteriaLifecycle = {
  * @returns {{ matched: boolean, weak: boolean, reason: string|null }}
  */
 export function analyzeCriterionTestBinding(content, criterionToken) {
-  const callRegex = new RegExp(`(?:test|it)\\s*\\(\\s*(['"\`])([\\s\\S]*?)\\1\\s*,`, "gi");
+  const callRegex = /(?:^|[^\w$])(?:test|it)\s*\(\s*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`)\s*,/gi;
   const idRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
 
   let matchedAny = false;
@@ -47,7 +47,7 @@ export function analyzeCriterionTestBinding(content, criterionToken) {
 
   let m;
   while ((m = callRegex.exec(content)) !== null) {
-    const title = m[2];
+    const title = m[1] || m[2] || m[3] || "";
     if (!idRegex.test(title)) continue;
     matchedAny = true;
 
@@ -693,7 +693,7 @@ export function buildTraceabilityMatrix(projectRoot = process.cwd(), options = {
         const criterionToken = `(?:(?:AC[-_])?${escapedId}|ac[_-]${underscoreId})`;
         const mentionRegex = new RegExp(`\\b${criterionToken}\\b`, "i");
         const testBindingRegex = new RegExp(
-          `(?:test|it|describe|context|suite|def\\s+test_)\\s*\\([\\s\\S]*?['"\`][\\s\\S]*?\\b${criterionToken}\\b`,
+          `(?:test|it|describe|context|suite|def\\s+test_)\\s*\\([^\\r\\n]*?['"\`][^'"\`\\r\\n]*?\\b${criterionToken}\\b`,
           "i",
         );
         const tagRegex = new RegExp(

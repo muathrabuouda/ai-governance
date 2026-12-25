@@ -10,7 +10,7 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GateStatus } from "./policy-engine.mjs";
+import { GateStatus, loadPolicy } from "./policy-engine.mjs";
 import { runRefactorCheck, formatRefactorCheckTerminal } from "./refactor-guard.mjs";
 
 const CONVENTIONAL_TYPES = [
@@ -135,9 +135,39 @@ export function runGitAudit(targetDir = process.cwd(), fallbackLimit = 10) {
       }
     }
 
-    if (baseRef && branch !== "main" && branch !== "master" && branch !== "HEAD") {
+    const ghBaseRef = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null;
+    let sinceCommit = null;
+    try {
+      const policy = loadPolicy(targetDir);
+      const configuredSince = policy?.gates?.git_audit?.since_commit;
+      if (typeof configuredSince === "string" && configuredSince.trim()) {
+        execSync(`git merge-base --is-ancestor "${configuredSince.trim()}" HEAD`, {
+          cwd: targetDir,
+          stdio: "ignore",
+        });
+        sinceCommit = configuredSince.trim();
+      }
+    } catch {
+      sinceCommit = null;
+    }
+
+    if (ghBaseRef) {
+      try {
+        execSync(`git rev-parse --verify "${ghBaseRef}"`, { cwd: targetDir, stdio: "ignore" });
+        gitArgs = `${ghBaseRef}..HEAD`;
+        auditScope = `pull request commits against ${ghBaseRef}`;
+      } catch {
+        gitArgs = sinceCommit ? `${sinceCommit}..HEAD` : `-n ${fallbackLimit}`;
+        auditScope = sinceCommit
+          ? `commits since baseline ${sinceCommit}`
+          : `last ${fallbackLimit} commits on branch "${branch}"`;
+      }
+    } else if (baseRef && branch !== "main" && branch !== "master" && branch !== "HEAD") {
       gitArgs = `${baseRef}..HEAD`;
       auditScope = `branch "${branch}" commits against ${baseRef}`;
+    } else if (sinceCommit) {
+      gitArgs = `${sinceCommit}..HEAD`;
+      auditScope = `commits since baseline ${sinceCommit} on branch "${branch}"`;
     } else {
       gitArgs = `-n ${fallbackLimit}`;
       auditScope = `last ${fallbackLimit} commits on branch "${branch}"`;

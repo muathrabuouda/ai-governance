@@ -25,7 +25,8 @@
     "git_audit": {
       "name": "Conventional Commit & Git Hygiene",
       "required": true,
-      "on_missing": "fail"
+      "on_missing": "fail",
+      "since_commit": "4d9a9b9"
     },
     "formatting": {
       "name": "Code Formatting",
