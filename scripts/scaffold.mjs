@@ -11,6 +11,7 @@ import { resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentContract } from "./agent-control.mjs";
 import { recordGovernanceWrite } from "./gateway.mjs";
+import { buildTraceabilityMatrix } from "./traceability.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -493,13 +494,24 @@ export function getStatus(targetDocsDir = getDocsDir()) {
     console.log(`[INFO] Architecture Decision Records: 0 (Directory missing)`);
   }
 
-  // Count Stories in Progress
-  if (existsSync(progressPath)) {
+  // Count Stories using traceability matrix as single source of truth (consistent with `governance trace`)
+  const matrix = buildTraceabilityMatrix(projectRoot);
+  const matrixEntries = Object.values(matrix || {});
+  if (matrixEntries.length > 0) {
+    const activeEntries = matrixEntries.filter((e) => !e.isDeprecated);
+    const verifiedCount = activeEntries.filter((e) => e.status === "VERIFIED").length;
+    const pendingCount = activeEntries.length - verifiedCount;
+    const deprecatedCount = matrixEntries.length - activeEntries.length;
+    const depSuffix = deprecatedCount > 0 ? ` (${deprecatedCount} Deprecated)` : "";
+    console.log(
+      `[INFO] Stories Lifecycle (from traceability): ${verifiedCount} Verified | ${pendingCount} Pending | Total: ${activeEntries.length}${depSuffix}`,
+    );
+  } else if (existsSync(progressPath)) {
     const progressContent = readFileSync(progressPath, "utf8");
     const completed = (progressContent.match(/- \[[xX]\]/g) || []).length;
     const pending = (progressContent.match(/- \[ \]/g) || []).length;
     console.log(
-      `[INFO] Stories Lifecycle: ${completed} Completed | ${pending} Pending | Total: ${completed + pending}`,
+      `[INFO] Stories Lifecycle (from progress.md): ${completed} Completed | ${pending} Pending | Total: ${completed + pending}`,
     );
   }
 

@@ -718,10 +718,22 @@ export function auditAgentChanges(projectRoot = process.cwd(), options = {}) {
         matchedAuthRecord.actor === "governance:install:ci" &&
         normEntry === ".github/workflows/governance-gate.yml",
     );
+    const hasGovernanceReleaseAuth = Boolean(
+      matchedAuthRecord &&
+        matchedAuthRecord.actor === "governance:release" &&
+        (normEntry.startsWith(".governance/releases/") || normEntry === "CHANGELOG.md"),
+    );
 
     // 1. Check Protected Paths Violation
     const protectedMatch = isPathProtected(filePath, contract.protectedPaths);
-    if (protectedMatch && !hasHumanSignoff && !isNewAdr && !hasGovernanceRulesAuth && !hasGovernanceCiAuth) {
+    if (
+      protectedMatch &&
+      !hasHumanSignoff &&
+      !isNewAdr &&
+      !hasGovernanceRulesAuth &&
+      !hasGovernanceCiAuth &&
+      !hasGovernanceReleaseAuth
+    ) {
       recordViolation(
         filePath,
         `[PROTECTED PATH] Agent attempted to modify protected file "${filePath}" (matches protected rule: "${protectedMatch}"). Human sign-off required. Run "governance approve:change ${filePath} --actor=<name>" to approve this exact change.`,

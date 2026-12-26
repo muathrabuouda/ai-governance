@@ -151,6 +151,8 @@ governance <command> [options]
 | `refactor:check [--base=<ref>]`                       | Verifies that refactors preserve tests, public exports, and behavior across base vs target copies.     |
 | `new:characterization <file>`                         | Scaffolds a characterization test (`// @characterization <file>`) to pin legacy behavior.              |
 | `i18n [--scan-hardcoded]`                             | Checks locale key parity and placeholder consistency across JSON/PHP/XML locale files.                 |
+| `release <version> [--strict]`                        | Creates a governed release record, updates `CHANGELOG.md`, commits, and tags with verdict digest.      |
+| `release:verify <tag> [--strict]`                     | Verifies a governed release tag against its committed record, verdict digest, and signature.           |
 | `agent:init [--force]`                                | Initializes or resets the Agent Governance Contract (alias: `init:contract`).                          |
 | `agent:audit [--base=<ref>]`                          | Audits working tree or commit range (`<ref>...HEAD`) changes against the Agent Governance Contract.    |
 | `agent:check`                                         | Checks pre-execution agent permission (`--action=<type> --target=<path>`).                             |

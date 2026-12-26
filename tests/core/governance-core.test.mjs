@@ -5707,5 +5707,163 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("governance release enforces APPROVED fresh verdict, writes release ledger + CHANGELOG + annotated tag, release:verify validates/rejects tags, and status agrees with trace (#49)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-49-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        // Bootstrap clean project with Story 1, threat model, code, and passing test
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "init", "Clinic Release"], { cwd: tempDir }).status,
+          0,
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-release",
+              version: "1.0.0",
+              type: "module",
+              scripts: {
+                format: 'node -e "process.exit(0)"',
+                lint: 'node -e "process.exit(0)"',
+                test: "node --test tests/booking.test.js",
+              },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-release", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        writeFileSync(
+          specPath,
+          `# Spec\n\n### Story 1: Booking\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 1.1 | Open slot | Patient books | Booking confirmed |\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-1.md"),
+          `# Threat model — story 1\nWhat we protect: Appointment slot integrity.\n| Threat (STRIDE) | How it could happen here | Control | Test or check |\n| :-- | :-- | :-- | :-- |\n| Spoofing | Fake booking | Auth check | booking.test.js |\n`,
+          "utf8",
+        );
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "booking.js"),
+          `// @story 1\nexport function book(slot) { return { confirmed: true, slot }; }\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "tests", "booking.test.js"),
+          `// @story 1\nimport test from "node:test";\nimport assert from "node:assert/strict";\nimport { book } from "../src/booking.js";\ntest("1.1 confirms booking", () => { assert.strictEqual(book("09:00").confirmed, true); });\n`,
+          "utf8",
+        );
+
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "approve:spec", "Human Engineer"], { cwd: tempDir }).status,
+          0,
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "feat(booking): implement story 1"', { cwd: tempDir });
+
+        // 1. Before check: governance release MUST refuse (no verdict)
+        const noVerdictRel = spawnSync(process.execPath, [cliBin, "release", "v1.0.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(noVerdictRel.status, 1, "Release must fail without an APPROVED verdict");
+
+        // 2. Run check -> APPROVED, then verify status agrees with trace (1 Verified | 0 Pending | Total: 1)
+        const checkRes = spawnSync(process.execPath, [cliBin, "check", "--fail-on-review"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(checkRes.status, 0, `check failed:\n${checkRes.stdout}\n${checkRes.stderr}`);
+        assert.match(checkRes.stdout, /GOVERNANCE VERDICT:\s+\[APPROVED\]/);
+
+        const statusOut = spawnSync(process.execPath, [cliBin, "status"], {
+          cwd: tempDir,
+          encoding: "utf8",
+        }).stdout;
+        assert.match(
+          statusOut,
+          /Stories Lifecycle \(from traceability\):\s+1 Verified \| 0 Pending \| Total: 1/,
+          `Expected status to agree with trace, got:\n${statusOut}`,
+        );
+
+        // 3. Strict release refuses when no detached GPG signature exists
+        const strictNoSig = spawnSync(process.execPath, [cliBin, "release", "v1.0.0", "--strict"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(strictNoSig.status, 1, "Strict release must fail without detached GPG signature");
+        assert.match(strictNoSig.stdout, /Strict release requires a verified detached GPG signature/);
+
+        // 4. Dirty tree refuses release
+        writeFileSync(join(tempDir, "src", "dirty.js"), "// uncommitted\n", "utf8");
+        const dirtyRel = spawnSync(process.execPath, [cliBin, "release", "v1.0.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(dirtyRel.status, 1, "Release must fail on dirty working tree");
+        assert.match(dirtyRel.stdout, /Working tree is dirty/);
+        rmSync(join(tempDir, "src", "dirty.js"), { force: true });
+
+        // 5. Clean tree + fresh APPROVED verdict -> governance release v1.0.0 succeeds
+        const relRes = spawnSync(process.execPath, [cliBin, "release", "v1.0.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          relRes.status,
+          0,
+          `governance release v1.0.0 failed:\n${relRes.stdout}\n${relRes.stderr}`,
+        );
+        assert.equal(existsSync(join(tempDir, ".governance", "releases", "v1.0.0.json")), true);
+        assert.match(readFileSync(join(tempDir, "CHANGELOG.md"), "utf8"), /## \[v1\.0\.0\]/);
+
+        // 6. governance release:verify v1.0.0 passes on governed tag
+        const verifyOk = spawnSync(process.execPath, [cliBin, "release:verify", "v1.0.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(
+          verifyOk.status,
+          0,
+          `release:verify v1.0.0 failed:\n${verifyOk.stdout}\n${verifyOk.stderr}`,
+        );
+        assert.match(verifyOk.stdout, /Release v1\.0\.0 verified/);
+
+        // 7. Plain ungoverned git tag fails release:verify
+        execSync('git tag -a v0.9.0 -m "plain tag"', { cwd: tempDir });
+        const verifyBad = spawnSync(process.execPath, [cliBin, "release:verify", "v0.9.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(verifyBad.status, 1, "Ungoverned plain tag must fail release:verify");
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

@@ -93,6 +93,12 @@ import {
   scaffoldCharacterizationTest,
 } from "../scripts/refactor-guard.mjs";
 import { runI18nAudit, formatI18nTerminal } from "../scripts/i18n-audit.mjs";
+import {
+  createGovernedRelease,
+  verifyGovernedRelease,
+  formatReleaseTerminal,
+  formatReleaseVerifyTerminal,
+} from "../scripts/release-manager.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -1265,6 +1271,44 @@ const COMMANDS = {
       }
     },
   },
+  release: {
+    description:
+      "Create a governed release record, CHANGELOG entry, commit, and annotated tag bound to APPROVED evidence: governance release <version> [--strict]",
+    action: () => {
+      assertAllowedFlags("release", args, { exact: ["--strict"] });
+      const strict = args.includes("--strict");
+      const positional = args.filter((a) => !a.startsWith("-"));
+      const versionArg = positional[0];
+      if (!versionArg) {
+        console.error("Usage: governance release <version> [--strict]");
+        process.exit(1);
+      }
+      const res = createGovernedRelease(versionArg, { strict }, process.cwd());
+      console.log(formatReleaseTerminal(res));
+      if (!res.ok) {
+        process.exit(1);
+      }
+    },
+  },
+  "release:verify": {
+    description:
+      "Verify a governed release tag against its committed release record, verdict digest, and signature: governance release:verify <tag> [--strict]",
+    action: () => {
+      assertAllowedFlags("release:verify", args, { exact: ["--strict"] });
+      const strict = args.includes("--strict");
+      const positional = args.filter((a) => !a.startsWith("-"));
+      const tagArg = positional[0];
+      if (!tagArg) {
+        console.error("Usage: governance release:verify <tag> [--strict]");
+        process.exit(1);
+      }
+      const res = verifyGovernedRelease(tagArg, { strict }, process.cwd());
+      console.log(formatReleaseVerifyTerminal(res));
+      if (!res.valid) {
+        process.exit(1);
+      }
+    },
+  },
   "approve:change": {
     description:
       "Record SHA-256 + HEAD bound human sign-off for a protected file: governance approve:change <path> --actor=<name> [--reason=<text>]",
@@ -1688,6 +1732,8 @@ ${Object.entries(COMMANDS)
       "bench",
       "refactor:check",
       "i18n",
+      "release",
+      "release:verify",
       "audit:git",
       "audit:design",
       "secrets",
