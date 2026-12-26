@@ -5,6 +5,16 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.04.00](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.04.00) - 2026-12-26
+
+### Added
+
+- **Governed Release Engine (`governance release <version>` & `governance release:verify <tag>`):** Added `scripts/release-manager.mjs` enforcing clean tree, fresh `APPROVED` verdict (`--fail-on-review` semantics), verified active stories, passing NFR budgets, i18n parity, and (in `--strict` mode) verified authorized GPG signatures before writing `.governance/releases/<tag>.json`, updating `CHANGELOG.md` from Conventional Commits, committing the release record, and creating an annotated/signed tag embedding `Verdict-Digest` and `Record-Digest` (#49).
+
+### Fixed
+
+- Aligned `governance status` with `governance trace` by reading story lifecycle counts directly from the traceability matrix (`Verified | Pending | Total`) instead of `progress.md` checkboxes (#49).
+
 ## [v1.03.01](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.03.01) - 2026-12-26
 
 ### Fixed
