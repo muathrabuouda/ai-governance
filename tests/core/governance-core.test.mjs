@@ -5865,5 +5865,155 @@ test("2.3 sets no reminder when booked 10 hours ahead", () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    test("release ignores governance/spec-v* tags for previousTag and preserves merged per-story mutation scores across mutate runs (#50)", () => {
+      const tempDir = mkdtempSync(join(tmpdir(), "gov-issue-50-"));
+      try {
+        execSync("git init -q", { cwd: tempDir });
+        execSync('git config user.name "Human Engineer"', { cwd: tempDir });
+        execSync('git config user.email "human@example.com"', { cwd: tempDir });
+
+        const cliBin = join(process.cwd(), "bin", "governance.mjs");
+        const childEnv = { ...process.env };
+        delete childEnv.NODE_TEST_CONTEXT;
+
+        // Bootstrap project with Story 1 and Story 2
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "init", "Clinic Multi"], { cwd: tempDir }).status,
+          0,
+        );
+        writeFileSync(
+          join(tempDir, "package.json"),
+          JSON.stringify(
+            {
+              name: "clinic-multi",
+              version: "1.0.0",
+              type: "module",
+              scripts: {
+                format: 'node -e "process.exit(0)"',
+                lint: 'node -e "process.exit(0)"',
+                test: "node --test tests/*.test.js",
+              },
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "package-lock.json"),
+          JSON.stringify({ name: "clinic-multi", lockfileVersion: 3, packages: {} }, null, 2),
+          "utf8",
+        );
+
+        const specPath = join(tempDir, "docs", "foundation", "02-spec.md");
+        writeFileSync(
+          specPath,
+          `# Spec\n\n### Story 1: Cancel\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 1.1 | Active | Cancel | Cancelled |\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-1.md"),
+          `# Threat model — story 1\nWhat we protect: Cancel integrity.\n| Threat (STRIDE) | How it could happen here | Control | Test or check |\n| :-- | :-- | :-- | :-- |\n| Spoofing | Fake cancel | Auth check | cancel.test.js |\n`,
+          "utf8",
+        );
+        mkdirSync(join(tempDir, "src"), { recursive: true });
+        mkdirSync(join(tempDir, "tests"), { recursive: true });
+        writeFileSync(
+          join(tempDir, "src", "cancel.js"),
+          `// @story 1\nexport function fee(hours) { return hours < 24 ? 50 : 0; }\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "tests", "cancel.test.js"),
+          `// @story 1\nimport test from "node:test";\nimport assert from "node:assert/strict";\nimport { fee } from "../src/cancel.js";\ntest("1.1 late cancel fee", () => { assert.strictEqual(fee(10), 50); assert.strictEqual(fee(24), 0); });\n`,
+          "utf8",
+        );
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "feat(story-1): add late cancel fee"', { cwd: tempDir });
+        // Creates governance/spec-v0 tag
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "approve:spec", "Human Engineer"], { cwd: tempDir }).status,
+          0,
+        );
+
+        // Add Story 2 in a second commit and approve again (creates governance/spec-v1 tag)
+        writeFileSync(
+          specPath,
+          readFileSync(specPath, "utf8") +
+            `\n### Story 2: Waitlist\n\n| ID | Given | When | Then |\n| :-- | :-- | :-- | :-- |\n| 2.1 | Free slot | Offer | Waitlist notified |\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "docs", "lifecycle", "threat-model", "story-2.md"),
+          `# Threat model — story 2\nWhat we protect: Waitlist fairness.\n| Threat (STRIDE) | How it could happen here | Control | Test or check |\n| :-- | :-- | :-- | :-- |\n| Tampering | Queue skip | FIFO order | waitlist.test.js |\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "src", "waitlist.js"),
+          `// @story 2\nexport function nextInLine(list) { return list.length > 0 ? list[0] : null; }\n`,
+          "utf8",
+        );
+        writeFileSync(
+          join(tempDir, "tests", "waitlist.test.js"),
+          `// @story 2\nimport test from "node:test";\nimport assert from "node:assert/strict";\nimport { nextInLine } from "../src/waitlist.js";\ntest("2.1 offers to first patient", () => { assert.strictEqual(nextInLine(["p-1"]), "p-1"); assert.strictEqual(nextInLine([]), null); });\n`,
+          "utf8",
+        );
+
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "feat(story-2): add waitlist offers"', { cwd: tempDir });
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "approve:spec", "Human Engineer"], { cwd: tempDir }).status,
+          0,
+        );
+        execSync("git add -A", { cwd: tempDir });
+        execSync('git commit --no-gpg-sign -qm "docs(spec): lock story 2"', { cwd: tempDir });
+
+        // Run mutate 1, then mutate 2 -> BOTH stories' scores must be preserved in mutation.json
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "mutate", "1"], { cwd: tempDir, env: childEnv }).status,
+          0,
+        );
+        assert.equal(
+          spawnSync(process.execPath, [cliBin, "mutate", "2"], { cwd: tempDir, env: childEnv }).status,
+          0,
+        );
+
+        const mutJson = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "evidence", "mutation.json"), "utf8"),
+        );
+        assert.ok(mutJson.stories["1"], "Story 1 mutation score must be preserved after mutate 2");
+        assert.ok(mutJson.stories["2"], "Story 2 mutation score must be present in mutation.json");
+
+        // Run check + governed release v1.0.0
+        const chk = spawnSync(process.execPath, [cliBin, "check", "--fail-on-review"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(chk.status, 0, `check failed:\n${chk.stdout}\n${chk.stderr}`);
+
+        const rel = spawnSync(process.execPath, [cliBin, "release", "v1.0.0"], {
+          cwd: tempDir,
+          encoding: "utf8",
+          env: childEnv,
+        });
+        assert.equal(rel.status, 0, `release failed:\n${rel.stdout}\n${rel.stderr}`);
+
+        const record = JSON.parse(
+          readFileSync(join(tempDir, ".governance", "releases", "v1.0.0.json"), "utf8"),
+        );
+        assert.equal(record.previousTag, null, "governance/spec-v* tags must NOT be treated as previousTag");
+        assert.ok(record.stories["1"].mutation, "Release record must include Story 1 mutation score");
+        assert.ok(record.stories["2"].mutation, "Release record must include Story 2 mutation score");
+
+        const changelog = readFileSync(join(tempDir, "CHANGELOG.md"), "utf8");
+        assert.match(changelog, /feat\(story-1\): add late cancel fee/);
+        assert.match(changelog, /feat\(story-2\): add waitlist offers/);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

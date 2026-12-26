@@ -81,7 +81,7 @@ function collectCommitsSinceLastTag(projectRoot) {
   let lastTag = null;
   try {
     lastTag =
-      execFileSync("git", ["describe", "--tags", "--abbrev=0"], {
+      execFileSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], {
         cwd: projectRoot,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],

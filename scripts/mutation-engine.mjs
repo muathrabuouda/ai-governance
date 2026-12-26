@@ -433,11 +433,43 @@ export function runMutationTesting(projectRoot = process.cwd(), options = {}) {
       };
     }
 
-    const total = allOutcomes.length;
-    const killed = allOutcomes.filter((o) => o.status === "KILLED").length;
-    const survived = total - killed;
+    // When running a targeted story filter (e.g. `governance mutate 2`), preserve previously
+    // recorded mutation scores for other stories in `.governance/evidence/mutation.json`.
+    let mergedStories = stories;
+    if (storyFilter) {
+      const priorReport = loadLatestMutationReport(projectRoot);
+      if (priorReport && priorReport.stories && typeof priorReport.stories === "object") {
+        mergedStories = { ...priorReport.stories, ...stories };
+      }
+    }
+
+    let total = 0;
+    let killed = 0;
+    let survived = 0;
+    const survivors = [];
+    const seenMergedSurvivors = new Set();
+
+    if (storyFilter && Object.keys(mergedStories).length > Object.keys(stories).length) {
+      for (const sData of Object.values(mergedStories)) {
+        total += Number(sData.total) || 0;
+        killed += Number(sData.killed) || 0;
+        survived += Number(sData.survived) || 0;
+        for (const surv of sData.survivors || []) {
+          const key = `${surv.file}:${surv.line}:${surv.before}->${surv.after}`;
+          if (!seenMergedSurvivors.has(key)) {
+            seenMergedSurvivors.add(key);
+            survivors.push(surv);
+          }
+        }
+      }
+    } else {
+      total = allOutcomes.length;
+      killed = allOutcomes.filter((o) => o.status === "KILLED").length;
+      survived = total - killed;
+      survivors.push(...allOutcomes.filter((o) => o.status === "SURVIVED"));
+    }
+
     const score = total > 0 ? Math.round((killed / total) * 100) : 100;
-    const survivors = allOutcomes.filter((o) => o.status === "SURVIVED");
 
     const report = {
       ok: true,
@@ -448,7 +480,7 @@ export function runMutationTesting(projectRoot = process.cwd(), options = {}) {
       killed,
       survived,
       score,
-      stories,
+      stories: mergedStories,
       survivors,
     };
 
