@@ -5,6 +5,14 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.03.01](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.03.01) - 2026-12-26
+
+### Fixed
+
+- Added dedicated acceptance criteria test suite `tests/core/spec-stories.test.mjs` binding all 12 criteria (`1.1`–`4.3`) of the repository's own Stories 1–4 in `docs/foundation/02-spec.md` to real tests and wired it into `npm test`, restoring green `GOVERNANCE VERDICT: [APPROVED]` in CI (#48).
+- Eliminated catastrophic regex backtracking in `scripts/traceability.mjs` (`analyzeCriterionTestBinding` and `testBindingRegex`), accelerating repository traceability analysis by >800x (#48).
+- Added `GITHUB_BASE_REF` PR range support and optional `gates.git_audit.since_commit` baseline support in `scripts/audit-git.mjs`, setting baseline `4d9a9b9` in `.governance/policy.json` so all new commits are strictly enforced without rewriting pushed history (#48).
+
 ## [v1.03.00](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.03.00) - 2026-12-24
 
 ### Added
