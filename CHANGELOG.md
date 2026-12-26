@@ -5,6 +5,13 @@ All notable changes to `@muathrabuouda/ai-governance` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.04.01](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.04.01) - 2026-12-26
+
+### Fixed
+
+- Filtered `collectCommitsSinceLastTag()` in `scripts/release-manager.mjs` with `--match "v[0-9]*"` so internal `governance/spec-v*` tags are never counted as `previousTag`, ensuring the first release's `CHANGELOG.md` includes all commits (#50).
+- Preserved per-story mutation scores across targeted `governance mutate <story>` runs by merging into `.governance/evidence/mutation.json` so `trace` and governed release records retain scores for every tested story (#50).
+
 ## [v1.04.00](https://github.com/muathrabuouda/ai-governance/releases/tag/v1.04.00) - 2026-12-26
 
 ### Added
